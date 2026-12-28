@@ -71,7 +71,7 @@ namespace Te1000Daemon
         public bool CloseOwned()
         {
             if (OfflinePolicy.SamePath(OfflinePolicy.SolutionPath, OfflinePolicy.WriteSolutionPath)) SaveAudit.AssertCanCloseOrCreate();
-            if (_dte == null || !_owned || !ProcessAlive()) return false;
+            if (!_owned || !ProcessAlive() || (object)_dte == null) return false;
             // Git drift forbids engineering operations, but must not prevent a
             // saved, unchanged owned instance from closing without saving.
             AssertSolutionPath();
@@ -88,7 +88,7 @@ namespace Te1000Daemon
             _owned = false;
             return true;
         }
-        private void AssertSaved()
+        internal void AssertSaved()
         {
             if (!(bool)_dte.Solution.Saved) throw new BridgeException("Owned solution has unsaved changes; refusing shutdown.");
             foreach (dynamic project in _dte.Solution.Projects)
@@ -201,7 +201,7 @@ namespace Te1000Daemon
             mode = OfflinePolicy.SessionMode;
             if (_initializationError != null) throw new BridgeException(_initializationError);
 
-            if (_dte != null && _progId == progId)
+            if ((object)_dte != null && _progId == progId)
             {
                 if (ProcessAlive())
                 {
@@ -250,6 +250,27 @@ namespace Te1000Daemon
             }
         }
 
+        // One operator-approved lost read-only lease. Never infer a clean close.
+        internal static void VerifyLostReadOnly(string lease, string[] fields, int pid, long ticks, string digest)
+        {
+            if (fields[6] != "owned" || pid <= 0 || ticks <= 0 || ticks > DateTime.UtcNow.Ticks ||
+                !String.IsNullOrEmpty(OfflinePolicy.WriteSolutionPath) ||
+                !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("TE1000_WRITE_ROOTS")) ||
+                !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("TE1000_GIT_WORKFLOW")) ||
+                !LifecycleIdentity.PipeName.StartsWith("nexplc-readonly-", StringComparison.Ordinal) ||
+                digest != ProjectSaveAudit.Hash(File.ReadAllBytes(lease)))
+                throw new BridgeException("Owned XAE was lost without audited shutdown; no replacement will be created. Preserve lease/journal.");
+            try
+            {
+                using (var process = Process.GetProcessById(pid))
+                    throw new BridgeException("Recorded PID still exists; refuse recovery even after PID reuse.");
+            }
+            catch (ArgumentException) { }
+            string history = LifecycleIdentity.AuditDirectory(Path.GetDirectoryName(Path.GetFullPath(OfflinePolicy.SolutionPath)));
+            if (Directory.Exists(history) && Directory.GetFiles(history, "pending.json", SearchOption.AllDirectories).Length != 0)
+                throw new BridgeException("Unfinished journal blocks read-only recovery.");
+        }
+
         private dynamic CreateOwnedDte(string progId, bool visible)
         {
             // A persisted ownership lease prevents duplicate XAE after daemon failure.
@@ -267,9 +288,13 @@ namespace Te1000Daemon
             Directory.CreateDirectory(leaseDir);
             string lease = Path.Combine(leaseDir, key + ".lease");
             _lease = lease;
-            if (File.Exists(lease))
+            string recoveryDigest = null;
+            string approval = Environment.GetEnvironmentVariable("TE1000_RECOVER_READONLY_SHA256");
+            string[] fields = File.Exists(lease) ? File.ReadAllLines(lease) : null;
+            if (!String.IsNullOrEmpty(approval) && (fields == null || fields.Length != 7 || fields[6] != "owned"))
+                throw new BridgeException("Recovery requires the reviewed owned lease.");
+            if (fields != null)
             {
-                string[] fields = File.ReadAllLines(lease);
                 int pid; long ticks;
                 if (fields.Length != 7 || fields[2] != LifecycleIdentity.SessionId.ToString() || fields[3] != LifecycleIdentity.UserSid ||
                     (fields[6] != "closed" && fields[4] != LifecycleIdentity.PipeName) || !OfflinePolicy.SamePath(fields[5], OfflinePolicy.SolutionPath) ||
@@ -278,6 +303,8 @@ namespace Te1000Daemon
                 bool alive = false;
                 try { using (var p = Process.GetProcessById(pid)) alive = !p.HasExited && p.StartTime.ToUniversalTime().Ticks == ticks; }
                 catch (ArgumentException) { }
+                if (alive && !String.IsNullOrEmpty(approval))
+                    throw new BridgeException("Recovery cannot replace or attach to a live process.");
                 if (alive)
                 {
                     RotEntry recovered = null;
@@ -292,7 +319,11 @@ namespace Te1000Daemon
                     if (recovered != null) { _owned = true; return recovered.Dte; }
                     throw new BridgeException("Owned XAE PID " + pid + " is still alive but cannot be reattached. Close that instance manually before restarting; no duplicate was created.");
                 }
-                if (fields[6] != "closed") throw new BridgeException("Owned XAE was lost without audited shutdown; no replacement will be created. Preserve lease/journal.");
+                if (fields[6] != "closed")
+                {
+                    recoveryDigest = approval;
+                    VerifyLostReadOnly(lease, fields, pid, ticks, recoveryDigest);
+                }
             }
             if (OfflinePolicy.SamePath(OfflinePolicy.SolutionPath, OfflinePolicy.WriteSolutionPath)) SaveAudit.AssertCanCloseOrCreate();
             // A hand-opened or legacy read-only instance may not hold our mutex/lease.
@@ -303,6 +334,16 @@ namespace Te1000Daemon
                 SafeRelease((object)entry.Dte);
             }
             if (alreadyOpen) throw new BridgeException("The solution is already open in another XAE. Normal owned shutdown or user closure is required; no duplicate created.");
+            if (recoveryDigest != null)
+            {
+                // Still holding the per-solution mutex. Preserve the exact evidence
+                // before issuing a new lease, even if subsequent activation fails.
+                string archive = lease + ".lost-" + recoveryDigest;
+                File.Copy(lease, archive, false);
+                if (ProjectSaveAudit.Hash(File.ReadAllBytes(archive)) != recoveryDigest ||
+                    ProjectSaveAudit.Hash(File.ReadAllBytes(lease)) != recoveryDigest)
+                    throw new BridgeException("Lease changed during read-only recovery.");
+            }
             // If COM creation crashes before the PID is known, an invalid/pending
             // lease forces operator review instead of starting a duplicate XAE.
             File.WriteAllLines(lease, new[] { "pending", Process.GetCurrentProcess().Id.ToString() });

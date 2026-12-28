@@ -16,6 +16,9 @@ namespace Te1000Daemon
         {
             string workflow = Environment.GetEnvironmentVariable("TE1000_GIT_WORKFLOW");
             string root = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(OfflinePolicy.SolutionPath)));
+            if (OfflinePolicy.LibraryLayout && (!SingleCheckout || OfflinePolicy.ProjectName != "NexPlcLibraries" ||
+                OfflinePolicy.PlcRoot != "TIPC^NexPlcLibraries^NexPlcLibraries项目"))
+                throw new BridgeException("Library Dev requires a pinned library checkout and PLC root.");
             if ((!string.IsNullOrEmpty(workflow) && !SingleCheckout) || (Directory.Exists(Path.Combine(root, ".git")) && !SingleCheckout))
                 throw new BridgeException("Primary checkout writes require explicit single-checkout branch authorization.");
             if (SingleCheckout && OfflinePolicy.SessionMode != "createOnce")
@@ -50,7 +53,7 @@ namespace Te1000Daemon
                     branch.Equals("main", StringComparison.OrdinalIgnoreCase) || branch.Equals("master", StringComparison.OrdinalIgnoreCase) ||
                     string.IsNullOrWhiteSpace(head)) throw new BridgeException("Single checkout requires an explicitly pinned non-main branch and commit.");
                 if (!OfflinePolicy.SamePath(Git(root, "rev-parse --show-toplevel"), root) ||
-                    !OfflinePolicy.SamePath(OfflinePolicy.SolutionPath, Path.Combine(root, "MySPT_Machine", "MySPT_Machine.sln")) ||
+                    !OfflinePolicy.SamePath(OfflinePolicy.SolutionPath, OfflinePolicy.LibraryLayout ? Path.Combine(root, "NexPlcLibraries.sln") : Path.Combine(root, "MySPT_Machine", "MySPT_Machine.sln")) ||
                     !OfflinePolicy.SamePath(Git(root, "rev-parse --path-format=absolute --git-common-dir"), Path.Combine(root, ".git")) ||
                     Git(root, "symbolic-ref --quiet --short HEAD") != branch || Git(root, "rev-parse HEAD") != head)
                     throw new BridgeException("Checkout, branch, commit or solution changed; close the owned XAE normally and reauthorize before further engineering operations.");

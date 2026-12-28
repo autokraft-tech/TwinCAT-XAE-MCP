@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory=$true)][string]$Pipe,
     [Parameter(Mandatory=$true)][string[]]$WriteRoots,
     [int[]]$WriteTypes = @(604),
+    [switch]$Library,
     [string]$AuthorizedBranch
 )
 $ErrorActionPreference = 'Stop'
@@ -26,17 +27,27 @@ if ($singleCheckout) {
 if ($DaemonExe -like '*\bin\Release\*') { throw 'Use a separate Dev build, never production Release.' }
 if (Test-Path -LiteralPath $Profile) { throw 'Do not overwrite a startup profile. Review/create a new task.' }
 $solution = Join-Path $Worktree 'MySPT_Machine\MySPT_Machine.sln'
+$projectName = 'MySPT_Machine'
+if ($Library) {
+    if (-not $singleCheckout) { throw 'Library Dev requires the fixed checkout.' }
+    $projectName = 'NexPlcLibraries'
+    $solution = Join-Path $Worktree 'NexPlcLibraries.sln'
+    if (-not (Test-Path -LiteralPath (Join-Path $Worktree 'NexPlcLibraries\NexPlcLibraries.plcproj') -PathType Leaf)) { throw 'Library PLC project missing.' }
+}
 if (-not (Test-Path -LiteralPath $solution)) { throw 'Expected NexPlc solution missing.' }
 $gitState = & git -C $Worktree status --porcelain=v1 --untracked-files=all
 if ($LASTEXITCODE -ne 0 -or $gitState) { throw 'New task requires a clean worktree. Preserve existing changes.' }
 if ($TaskName -notmatch '^NexPlcXae-Dev-[A-Za-z0-9_-]+$' -or $Pipe -notmatch '^nexplc-p4-dev-[A-Za-z0-9_-]+$') { throw 'Invalid Dev task/pipe name.' }
 # Unicode is expressed as codepoints so Windows PowerShell 5 can read this script without a BOM.
 $plcRoot = 'TIPC^MainPLC^MainPLC' + [char]0x9879 + [char]0x76EE
+if ($Library) { $plcRoot = 'TIPC^NexPlcLibraries^NexPlcLibraries' + [char]0x9879 + [char]0x76EE }
 foreach ($root in $WriteRoots) {
     Assert-XaeWriteRoot $root $plcRoot $solution
 }
 if (-not $WriteRoots.Count -or -not $WriteTypes.Count) { throw 'Explicit startup object and type scope required.' }
-foreach ($type in $WriteTypes) { if ($type -notin @(604,609,606,605,615)) { throw 'Unsupported type; ALIAS remains disabled.' } }
+$allowed = @(604,609,606,605,615)
+if ($Library) { $allowed += @(601,603,610,611,612,613,614,618,654,655) }
+foreach ($type in $WriteTypes) { if ($type -notin $allowed) { throw 'Unsupported type; ALIAS remains disabled.' } }
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $sessionId = (Get-Process -Id $PID).SessionId
 if ($sessionId -eq 0) { throw 'Interactive user session required.' }
@@ -47,7 +58,7 @@ $profileData = [ordered]@{
         TE1000_SESSION_MODE='createOnce'; TE1000_PROGID='TcXaeShell.DTE.17.0'; TE1000_XAE_VERSION='3.1.4026.20'
         TE1000_MCP_SOLUTION_PATH=$solution; TE1000_WRITE_SOLUTION_PATH=$solution
         TE1000_WRITE_ROOTS=($WriteRoots -join ';'); TE1000_PLC_WRITE_TYPES=($WriteTypes -join ';')
-        TE1000_PROJECT_NAME='MySPT_Machine'; TE1000_PLC_ROOT=$plcRoot
+        TE1000_PROJECT_NAME=$projectName; TE1000_PLC_ROOT=$plcRoot
         TE1000_OWNER_SID=$sid; TE1000_OWNER_SESSION_ID=[string]$sessionId; TE1000_DIALOG_AUTODISMISS='0'
         TE1000_DAEMON_LOG=([IO.Path]::ChangeExtension($Profile, '.daemon.log'))
     }

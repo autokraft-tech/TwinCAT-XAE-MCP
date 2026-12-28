@@ -5,6 +5,11 @@ function Assert-XaeWriteRoot([string]$Root, [string]$PlcRoot, [string]$Solution)
         throw 'Use exact object paths in startup write roots.'
     }
     $parts = $Root.Substring($prefix.Length).Split('^')
+    if ([IO.Path]::GetFileName($Solution) -ceq 'NexPlcLibraries.sln') {
+        if ($PlcRoot -cne ('TIPC^NexPlcLibraries^NexPlcLibraries' + [char]0x9879 + [char]0x76EE) -or
+            $Root.Substring($prefix.Length) -cnotmatch '^(POUs|DUTs|GVLs)(\^[A-Za-z_][A-Za-z0-9_]*)+\z') { throw 'Invalid library target.' }
+        return
+    }
     if ($parts.Count -lt 2 -or $parts[0] -notin @('03_POUs','01_DUTs','04_GVLs')) { throw 'Invalid code root.' }
     foreach ($part in $parts) {
         if ($part -cnotmatch '^[A-Za-z0-9_]+$') { throw 'Invalid object path segment.' }

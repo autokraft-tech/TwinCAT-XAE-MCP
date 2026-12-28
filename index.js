@@ -142,6 +142,9 @@ for (const name of ["project_changes", "project_save_preview", "project_save", "
   server.registerTool(name, offlineSchemas[name], async () => textResult(await bridgeCall(name)));
 }
 
+server.registerTool("project_export_library", offlineSchemas.project_export_library,
+  async () => textResult(await bridgeCall("plc_project_save_as_library")));
+
 function buildServer() {
   const mcp = new McpServer(
     { name: "te1000-mcp", version: "2.4.1" },
@@ -159,6 +162,7 @@ function buildServer() {
   );
   for (const [name, , handler] of registrations) {
     if (!offlineSchemas[name]) continue;
+    if (name === "project_export_library" && process.env.TE1000_PROJECT_NAME !== "NexPlcLibraries") continue;
     if (name.startsWith("project_") && !process.env.TE1000_WRITE_SOLUTION_PATH) continue;
     mcp.registerTool(name, offlineSchemas[name], async (params) => {
       try {
@@ -578,7 +582,7 @@ server.registerTool(
     };
     const base = { referencesPath: p.referencesPath, mode: p.mode };
     switch (p.action) {
-      case "list":
+      case "list_references":
         return textResult(await bridgeCall("plc_library_list_references", base));
       case "scan":
         return textResult(await bridgeCall("plc_library_scan", { ...base, filter: p.filter }));

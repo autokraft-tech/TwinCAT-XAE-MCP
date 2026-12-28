@@ -10,7 +10,7 @@ managed Dev 使用当前用户交互计划任务，独立于客户端持有 Daem
 
 Profile 固定 SID/session、EXE、pipe、Solution、对象/类型和日志，UTF-8 支持中文路径。实际配置留在 ignored artifacts，不提交。新权限使用新干净任务，客户端不能扩权。
 
-helper 针对已验收的 MySPT_Machine/MySPT_Machine.sln 布局及 PLC 根，拒绝未授权或 main 分支、脏副本、覆盖 Profile、目录级授权和 623。深层 Method 授权须匹配已有 FB 文件中的 FolderPath 和方法；启动前复核同一对象，不能授权整棵 POUs。任务前缀 NexPlcXae-Dev-、管道前缀 nexplc-p4-dev- 是保留兼容协议，不随文档整理改名。
+helper 默认针对 MySPT_Machine/MySPT_Machine.sln 布局及 PLC 根，另可显式指定 [库工程](PLC_OBJECT_API.md#nexplclibraries)，拒绝未授权或 main 分支、脏副本、覆盖 Profile、目录级授权和 623。深层 Method 授权须匹配已有 FB 文件中的 FolderPath 和方法；启动前复核同一对象，不能授权整棵 POUs。任务前缀 NexPlcXae-Dev-、管道前缀 nexplc-p4-dev- 是保留兼容协议，不随文档整理改名。
 
 ## 命令
 
@@ -54,3 +54,12 @@ stop 核对 PID/启动时间、EXE、SID/session、Solution、pipe、策略和 o
 A closed lease may transfer to another pipe only when its user/session/Solution match and its recorded XAE process is no longer alive. An active lease still requires its original pipe and cannot be taken over. Each role opens a fresh owned XAE; no in-memory engineering objects cross the handoff.
 
 Git identity drift blocks engineering reads/writes/saves/builds. Normal stop remains available only for the matching owned process and Solution, with unchanged audited engineering files, no pending edit/build/unknown result, and all Saved flags true. It closes without saving; it cannot repair or clear a lock. The lifecycle client verifies ownership without a Git-blocked engineering request, then waits for both daemon and scheduler host exit before returning. A failed/unknown stop is never replayed automatically.
+
+## Read-only recovery
+
+仅当原会话确认为只读且 XAE 异常退出时使用。先核对原进程、Solution、用户、会话、管道、只读启动配置及审计历史。保留旧记录，正常关闭原 Daemon。发现未知写入、故障 worker、存活实例或任何未结日志时停止。
+
+1. 由操作人核对具体的七行 owned 租约。用 `(Get-FileHash -LiteralPath $lease -Algorithm SHA256).Hash.ToLowerInvariant()` 取得本次批准的指纹。
+2. 仅为本次独立启动设置 `TE1000_RECOVER_READONLY_SHA256`，沿用原 `nexplc-readonly-` 管道和相同只读配置。禁止将指纹持久化到 MCP 配置或启动时自动计算。
+3. 请求 xae.status。Daemon 在 Solution 互斥锁内检查已退出 PID、身份、指纹、历史 pending 和其他 XAE。成功时将原始证据保留在同目录的 `.lease.lost-<sha256>`，再正常创建新实例。核对实际 Solution、System Manager 和新 PID。
+4. 指纹不能用于 Dev、重放、接管存活进程或放行异常保存。任何失配都需要重新诊断。Dev 的 blocked 记录始终保留，禁止把它改写为成功基线。

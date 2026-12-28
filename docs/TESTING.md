@@ -20,7 +20,7 @@ git diff --check
 | --- | --- |
 | npm run check | MCP 入口语法 |
 | npm test | 工程解析、文档本地链接和默认禁用配置模板 |
-| offline-surface.test.js | 只读 4/Dev 8 工具面及禁止操作/623 |
+| offline-surface.test.js | 只读 5/Dev 9/库 Dev 10 工具面及禁止操作/623 |
 | daemon-offline-policy.test.js | raw pipe COM 前拒绝，含正式写入及 623 |
 | daemon-client.test.js | UTF-8 中文、断线不重放、超时、旧 socket 迟到事件 |
 | daemon-managed-client.test.js | 身份绑定，验证后 socket 替换拒绝写入 |
@@ -30,7 +30,7 @@ git diff --check
 | daemon/test-nested-method.ps1 | 嵌套 Method 类型/父链/精确权限/哈希/ST 检查，无 COM |
 | daemon/test-object-creation.ps1 | ALIAS 内部 builder 拒绝，FB 兼容，无 COM |
 | dev-profile.test.ps1 | 权限、主 checkout/脏副本拒绝、UTF-8、完整任务 action 校验，不注册任务 |
-| daemon/test-ping.js | 临时 Daemon，17 工程/20 可发现动作，不操作真实 XAE |
+| daemon/test-ping.js | 临时 Daemon，19 工程/22 可发现动作，不操作真实 XAE |
 
 JS 测试位于 tests/。离线回归只启动临时夹具，不连接 PLC。GitHub CI 目前仅 Ubuntu npm check/test；Windows/interop 回归须本机执行，不能称作 CI 已验收 COM。
 

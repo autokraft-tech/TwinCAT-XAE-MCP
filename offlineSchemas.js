@@ -20,7 +20,7 @@ const descriptions = {
   xae: "Pinned XAE session: status, open_solution (same solution only; closeExisting reloads owned writable session), save_all, error_list, dialog_probe (report only). Production session is read-only. No dialog clicks or arbitrary commands.",
   xae_build: "Offline PLC build only, in the explicitly configured writable solution. Returns build result; use xae.error_list for diagnostics. No activation or download.",
   tc_tree: "Read PLC project tree identity or children; paths use ^ separators. No tree mutations or XML writes.",
-  plc_pou: "Read PLC tree/declarations/ST. Create ST FB (604), direct FB Method (609), ENUM (605), STRUCT (606) or GVL (615) through official XAE APIs. Existing ST Methods inside FB folders require exact startup authorization and verified folder/FB ancestry; nested creation is disabled. Method/DUT/GVL edits require expectedHash from a full-content read; declaration-only creation uses expectedHash=absent then set_decl. Writes require startup-pinned solution, exact object roots and TE1000_PLC_WRITE_TYPES. ALIAS (623) remains disabled.",
+  plc_pou: "Read PLC tree/declarations/ST. Create ST FB (604), direct FB Method (609), ENUM (605), STRUCT (606) or GVL (615) through official XAE APIs. Library profiles also support folders (601), functions (603), interfaces (618), interface methods (610), properties (611/612), and ST Get/Set accessors (613/614). Create interface markers (654/655) using Get or Set and read only the parent signature. Save new owners before adding members. Existing ST Methods inside FB folders require exact startup authorization and verified folder/FB ancestry; nested creation is disabled. Method/DUT/GVL edits require expectedHash from a full-content read; declaration-only creation uses expectedHash=absent then set_decl. Writes require startup-pinned solution, exact object roots and TE1000_PLC_WRITE_TYPES. ALIAS (623) remains disabled.",
 };
 const offlineSchemas = {};
 for (const [name, allowed] of Object.entries(actions)) {
@@ -28,7 +28,7 @@ for (const [name, allowed] of Object.entries(actions)) {
   for (const field of fields[name]) inputSchema[field] = toolSchemas[name].inputSchema.shape[field];
   if (name === "xae_build") inputSchema.waitForFinish = z.literal(true).default(true);
   if (name === "plc_pou") {
-    inputSchema.subType = z.union([z.literal(604), z.literal(609), z.literal(606), z.literal(605), z.literal(615)]).optional();
+    inputSchema.subType = z.union([z.literal(604), z.literal(609), z.literal(606), z.literal(605), z.literal(615), ...[601,603,610,611,612,613,614,618,654,655].map(t => z.literal(t))]).optional();
     inputSchema.returnType = z.string().optional();
     inputSchema.expectedHash = z.string().optional();
     inputSchema.language = z.literal(1).optional();
@@ -43,4 +43,14 @@ for (const name of ["project_changes", "project_save_preview", "project_save", "
     annotations: { readOnlyHint: name !== "project_save", destructiveHint: false, openWorldHint: false },
   };
 }
+offlineSchemas.plc_library = {
+  description: "Inspect direct Library Manager references, resolution source and versions for the pinned project.",
+  inputSchema: z.object({ action: z.literal("list_references") }).strict(),
+  annotations: { readOnlyHint: true, openWorldHint: false },
+};
+offlineSchemas.project_export_library = {
+  description: "Export the saved NexPlcLibraries project into a new temporary directory without installing. Save again after export.",
+  inputSchema: z.object({}).strict(),
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+};
 module.exports = { offlineSchemas };

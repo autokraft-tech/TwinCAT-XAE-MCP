@@ -28,6 +28,16 @@ internal static class GitCheckoutTests
             root = Path.Combine(Path.GetTempPath(), "nexplc-checkout-fixture-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(Path.Combine(root,"MySPT_Machine"));
             string solution = Path.Combine(root,"MySPT_Machine","MySPT_Machine.sln");
+            string scenario = args[0];
+            string libraryRoot = "TIPC^NexPlcLibraries^NexPlcLibraries项目";
+            if (scenario.StartsWith("library", StringComparison.Ordinal))
+            {
+                solution = Path.Combine(root, "NexPlcLibraries.sln");
+                Environment.SetEnvironmentVariable("TE1000_PROJECT_NAME", "NexPlcLibraries");
+                Environment.SetEnvironmentVariable("TE1000_PLC_ROOT", scenario == "library-wrong" ? "TIPC^MainPLC" : libraryRoot);
+                Environment.SetEnvironmentVariable("TE1000_PLC_WRITE_TYPES", "601;603;610;611;612;613;614;618;654;655;623");
+                Environment.SetEnvironmentVariable("TE1000_WRITE_ROOTS", libraryRoot + "^POUs^I_Test");
+            }
             File.WriteAllText(solution,"Synthetic fixture, never opened in XAE.");
             Git("init -q -b fixture-base"); Git("add ."); Git("-c user.name=Fixture -c user.email=fixture@invalid -c core.hooksPath=NUL commit -q -m fixture");
             Git("switch -q -c fix/fixture");
@@ -38,8 +48,20 @@ internal static class GitCheckoutTests
             Environment.SetEnvironmentVariable("TE1000_GIT_CHECKOUT",root);
             Environment.SetEnvironmentVariable("TE1000_GIT_BRANCH","fix/fixture");
             Environment.SetEnvironmentVariable("TE1000_GIT_HEAD",Git("rev-parse HEAD"));
-            string scenario = args[0];
-            if (scenario=="main") { Git("switch -q -c main"); Environment.SetEnvironmentVariable("TE1000_GIT_BRANCH","main"); Reject(GitCheckout.AssertPinned); }
+            if (scenario=="library-wrong") Reject(GitCheckout.AssertWritableMode);
+            else if (scenario=="library")
+            {
+                GitCheckout.AssertWritableMode();
+                OfflinePolicy.AssertWritePath(libraryRoot + "^POUs^I_Test");
+                Reject(() => OfflinePolicy.AssertWritePath(libraryRoot + "^POUs^I_Test^Child"));
+                Reject(() => OfflinePolicy.AssertWritePath(libraryRoot + "^References"));
+                foreach (int type in new[] { 601,603,610,611,612,613,614,618,654,655 }) OfflinePolicy.AssertObjectType(type);
+                Reject(() => OfflinePolicy.AssertObjectType(623));
+                Reject(() => OfflinePolicy.Validate("plc_project_save_as_library", new Json.JObj().Set("install", true)));
+                Reject(() => OfflinePolicy.Validate("plc_project_save_as_library", new Json.JObj().Set("file", "custom.library")));
+                Reject(() => OfflinePolicy.Validate("plc_library_set_resolution", new Json.JObj()));
+            }
+            else if (scenario=="main") { Git("switch -q -c main"); Environment.SetEnvironmentVariable("TE1000_GIT_BRANCH","main"); Reject(GitCheckout.AssertPinned); }
             else if (scenario=="detached") { Git("checkout -q --detach"); Reject(GitCheckout.AssertPinned); }
             else if (scenario=="root") { Environment.SetEnvironmentVariable("TE1000_GIT_CHECKOUT",Path.Combine(root,"MySPT_Machine")); Reject(GitCheckout.AssertPinned); }
             else if (scenario=="solution") { Environment.SetEnvironmentVariable("TE1000_MCP_SOLUTION_PATH",Path.Combine(root,"other.sln")); Reject(GitCheckout.AssertPinned); }

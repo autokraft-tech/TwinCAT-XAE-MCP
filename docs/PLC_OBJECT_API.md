@@ -15,7 +15,7 @@
 | `project_save` | 无参数，固定 SaveAll 加审计 |
 | `project_save_audit` | 无参数，最近审计或未完成 journal |
 
-后四个工具仅向写入配置的 MCP 公布。正式只读拒绝 create/set/save/build，raw pipe 同样受限。旧 save_all 和重载隐式保存也走同一审计入口。
+后四个工具仅向写入配置的 MCP 公布。其他工具见 [库工程](#nexplclibraries)。正式只读拒绝 create/set/save/build，raw pipe 同样受限。旧 save_all 和重载隐式保存也走同一审计入口。
 
 ## 类型与参数
 
@@ -79,3 +79,25 @@ Existing folder Methods require the exact startup-authorized path and type 609; 
 Method auditing maps to the actual owning FB file and identifies the exact Method name plus FolderPath. Parent code, sibling Methods, folder metadata, GUIDs and Compile references remain protected. Multi-folder COM behavior requires its own real XAE specimen before being called verified; parser/ancestry fixtures alone do not establish COM support.
 
 ALIAS 623 is unsupported and hard-disabled in the schema, raw-pipe daemon policy and internal creation builder; startup type configuration cannot enable it. CLR array shape or support for another DUT is not proof of ALIAS COM support. Do not retry failed experiments, synthesize XML/GUIDs, overwrite hashes, change pipes/restart or clear journals to bypass a failed/unknown result. Further ALIAS research requires separate explicit authorization, official-interface verification and a complete independently authorized XAE acceptance flow.
+
+## NexPlcLibraries
+
+独立库仓库固定使用根目录的 `NexPlcLibraries.sln` 和 `NexPlcLibraries/NexPlcLibraries.plcproj`。新建 Dev Profile 时使用 `daemon/new-dev-profile.ps1 -Library`，其余参数见 [开发流程](DEVELOPMENT_WORKFLOW.md)。使用独立 EXE、任务、管道和 Profile，明确授权当前非 main 分支。只读条目不设置写权限。
+
+PLC 根为 `TIPC^NexPlcLibraries^NexPlcLibraries项目`。plc_pou.tree 传外层 `plcPath=TIPC^NexPlcLibraries`。写入必须列出 POUs、DUTs、GVLs 下每个目标的完整路径。父目录、FB 和属性权限均不向下继承。创建时传 `expectedHash=absent`，更新使用完整声明或实现的 contentHash。先单独保存并审计新建的父对象，再创建其成员。编辑成员前也应先单独保存所有者的声明或实现更改。
+
+| 类型 | 参数和约束 |
+| --- | --- |
+| 601 目录、618 接口 | 已有 PLC 目录下创建 |
+| 603 函数、609 方法、610 接口方法 | 必须指定 returnType，方法直接隶属 FB 或接口 |
+| 611 属性、612 接口属性 | 指定 returnType，单独保存属性再创建访问器 |
+| 613/614 | FB 属性下的 Get/Set，使用 ST 实现 |
+| 654/655 | 接口属性下的 Get/Set 标记。只读父级 612 的签名。禁止对标记调用声明和实现文本接口 |
+
+`plc_library` 的 `list_references` 读取固定 References 的直接引用、版本和来源。effective 代表有效解析，current 仅表示当前库。库工程还返回已保存的项目元数据。此结果不证明传递依赖，禁止据此自动锁定或替换库。
+
+`project_export_library {}` 只对已授权的库 Dev 开放。先执行审计保存、重载、离线构建和再次审计保存。导出使用 XAE SaveAsLibrary，在系统临时目录生成独立 .library，返回路径和 SHA-256。禁止传入路径或安装选项。导出后再次审计保存。元数据写入、编译库发布和安装未开放。
+
+首次构建前查看 project_save_preview 的 initialBuildWarning。缺少 TMC 引用时，构建后的 SaveAll 可能同时改变任务上下文、优先级和周期。遇到 blocked 停止并保留现场。严禁对这类变化做通用放行。
+
+真实 XAE 已验证函数、FB、接口、方法、属性、目录的创建及直接引用读取。访问器创建和导出仍待真实验收。完整验收还需重载读回、GUID 和引用复核、编译诊断及最终安全保存。类型参数参考 [Beckhoff CreateChild](https://infosys.beckhoff.com/content/1033/tc3_automationinterface/21842468363.html)。

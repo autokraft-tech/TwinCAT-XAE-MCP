@@ -59,7 +59,7 @@ namespace Te1000Daemon
         private static Json.JObj ListReferences(ActionContext ctx)
         {
             dynamic sm = ctx.SysManager();
-            string path = ResolveReferencesPath(ctx, sm, ctx.Payload.Str("referencesPath"));
+            string path = OfflinePolicy.PlcRoot + "^References";
             object item = GetReferencesItem(sm, path);
 
             object[] rows = PlcLibraryHelper.ListReferences(item);
@@ -73,6 +73,8 @@ namespace Te1000Daemon
                 o["displayName"] = r[2];
                 o["distributor"] = r[3];
                 o["version"] = r[4];
+                o["resolved"] = !String.IsNullOrWhiteSpace(r[4] as string) && (string)r[4] != "*";
+                o["resolutionSource"] = r[5];
                 refs.Add(o);
             }
 
@@ -80,6 +82,7 @@ namespace Te1000Daemon
             data["referencesPath"] = path;
             data["count"] = refs.Count;
             data["references"] = refs;
+            if (OfflinePolicy.LibraryLayout) data["projectMetadata"] = ctx.Session.SaveAudit.LibraryMetadata();
             return data;
         }
 
@@ -486,12 +489,11 @@ namespace Te1000Daemon
             ITcPlcLibraryManager mgr = (ITcPlcLibraryManager)refsItem;
             ITcPlcReferences refs = mgr.References;
             List<object> list = new List<object>();
-            int count = refs.Count;
-            for (int i = 0; i < count; i++)
+            foreach (ITcPlcLibRef r in refs)
             {
-                ITcPlcLibRef r = refs[i];
                 string name = null, displayName = null, distributor = null, version = null, kind = "reference";
                 try { name = r.Name; } catch { }
+                string source = "direct";
                 ITcPlcPlaceholderRef ph = r as ITcPlcPlaceholderRef;
                 ITcPlcLibrary lib = r as ITcPlcLibrary;
                 if (ph != null)
@@ -499,8 +501,9 @@ namespace Te1000Daemon
                     kind = "placeholder";
                     try { if (name == null) name = ph.Name; } catch { }
                     ITcPlcLibrary res = null;
+                    source = "effective";
                     try { res = ph.EffectiveResolution; } catch { }
-                    if (res == null) { try { res = ph.CurrentLibrary; } catch { } }
+                    if (res == null) { source = "current"; try { res = ph.CurrentLibrary; } catch { } }
                     if (res != null)
                     {
                         try { displayName = res.DisplayName; } catch { }
@@ -516,7 +519,7 @@ namespace Te1000Daemon
                     try { if (name == null) name = lib.Name; } catch { }
                     try { version = lib.Version; } catch { }
                 }
-                list.Add(new object[] { name, kind, displayName, distributor, version });
+                list.Add(new object[] { name, kind, displayName, distributor, version, source });
             }
             return list.ToArray();
         }
