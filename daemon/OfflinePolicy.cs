@@ -15,13 +15,18 @@ namespace Te1000Daemon
         public static readonly string XaeVersion = Environment.GetEnvironmentVariable("TE1000_XAE_VERSION") ?? "3.1.4026.20";
         public static readonly string ProjectName = Environment.GetEnvironmentVariable("TE1000_PROJECT_NAME") ?? "MySPT_Machine";
         public static readonly string PlcRoot = Environment.GetEnvironmentVariable("TE1000_PLC_ROOT") ?? "TIPC^MainPLC^MainPLC项目";
+        public static bool LibraryLayout { get { return Path.GetFileName(SolutionPath) == "NexPlcLibraries.sln"; } }
+        public static string PlcDirectory { get { return LibraryLayout ? "NexPlcLibraries" : "MainPLC"; } }
+        public static string PouFolder { get { return LibraryLayout ? "POUs" : "03_POUs"; } }
         private static readonly string[] WriteRoots = (Environment.GetEnvironmentVariable("TE1000_WRITE_ROOTS") ?? "").Split(';');
         private static readonly string[] WriteTypes = (Environment.GetEnvironmentVariable("TE1000_PLC_WRITE_TYPES") ?? "604").Split(';');
         public static void AssertObjectType(int type)
         {
             // Each additional type still requires its own startup-pinned write permission.
             // 623 remains disabled after its single documented-array validation failed on 4026.20.
-            if ((type != 604 && type != 609 && type != 606 && type != 605 && type != 615) || Array.IndexOf(WriteTypes, type.ToString()) < 0)
+            bool libraryType = LibraryLayout && (type == 601 || type == 603 || type == 610 ||
+                type == 611 || type == 612 || type == 613 || type == 614 || type == 618 || type == 654 || type == 655);
+            if ((!libraryType && type != 604 && type != 609 && type != 606 && type != 605 && type != 615) || Array.IndexOf(WriteTypes, type.ToString()) < 0)
                 throw new BridgeException("PLC object type is not enabled at daemon startup: " + type);
         }
         public static readonly HashSet<string> Actions = new HashSet<string>(StringComparer.Ordinal)
@@ -30,7 +35,7 @@ namespace Te1000Daemon
             "xae_solution_build", "twincat_lookup_tree_item", "twincat_list_children",
             "plc_pou_tree", "plc_pou_get_decl", "plc_pou_get_impl", "plc_pou_create",
             "plc_pou_set_decl", "plc_pou_set_impl",
-            "project_changes", "project_save_preview", "project_save_audit", "project_save"
+            "project_changes", "project_save_preview", "project_save_audit", "project_save", "plc_library_list_references", "plc_project_save_as_library"
         };
 
         public static bool SamePath(string a, string b)
@@ -53,6 +58,12 @@ namespace Te1000Daemon
 
         public static void AssertWritePath(string path)
         {
+            if (LibraryLayout)
+            {
+                if (Array.IndexOf(WriteRoots, path) >= 0 &&
+                    Regex.IsMatch(path, "^" + Regex.Escape(PlcRoot) + @"\^(POUs|DUTs|GVLs)(\^[A-Za-z_][A-Za-z_0-9]*)+\z")) return;
+                throw new BridgeException("Library writes require an exact object path.");
+            }
             bool code = Under(path, PlcRoot + "^03_POUs") || Under(path, PlcRoot + "^01_DUTs") || Under(path, PlcRoot + "^04_GVLs");
             if (code)
                 foreach (string root in WriteRoots)
@@ -84,6 +95,12 @@ namespace Te1000Daemon
                 if (p.Bool("discardChanges")) throw new BridgeException("Discarding changes is disabled.");
                 if (p.Bool("closeExisting")) AssertWritableSolution();
             }
+            if (action == "plc_project_save_as_library")
+            {
+                AssertWritableSolution();
+                if (!LibraryLayout || p.Has("file") || p.Has("install") || p.Has("treePath"))
+                    throw new BridgeException("Only isolated non-installing library exports are allowed.");
+            }
             bool write = action == "plc_pou_create" || action == "plc_pou_set_decl" || action == "plc_pou_set_impl";
             if (write || action == "xae_save_all" || action == "project_save" || action == "xae_solution_build") AssertWritableSolution();
             if (write)
@@ -97,10 +114,12 @@ namespace Te1000Daemon
                     // Expand only after validating the corresponding interface locally.
                     AssertObjectType(p.Int("subType"));
                     if (p.Has("language") && (p["language"] is string || p.Str("language") != "1")) throw new BridgeException("Only integer ST language 1 is enabled.");
-                    if (p.Int("subType") == 609 && (p.Str("expectedHash") != "absent" || !Regex.IsMatch(p.Str("returnType") ?? "", @"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")))
-                        throw new BridgeException("Method creation requires expectedHash=absent and a PLC return type.");
+                    if (Array.IndexOf(new[] { 603, 609, 610, 611, 612 }, p.Int("subType")) >= 0 && (p.Str("expectedHash") != "absent" || !Regex.IsMatch(p.Str("returnType") ?? "", @"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*\z")))
+                        throw new BridgeException("Typed creation requires expectedHash=absent and a PLC return type.");
                     if (p.Int("subType") != 604 && p.Int("subType") != 609 && p.Int("subType") != 623 && (p.Str("expectedHash") != "absent" || p.Has("declText")))
-                        throw new BridgeException("DUT creation requires expectedHash=absent; set its declaration separately with a content hash.");
+                        throw new BridgeException("Object creation requires expectedHash=absent; set its declaration separately with a content hash.");
+                    if (LibraryLayout && (p.Str("expectedHash") != "absent" || p.Has("before") || p.Has("extends") || p.Has("implements")))
+                        throw new BridgeException("Library creation requires expectedHash=absent and fixed insertion options.");
                     path = p.Str("parent") + "^" + p.Str("name");
                 }
                 if (p.Has("implXml") && p["implXml"] != null) throw new BridgeException("XML implementation writes are disabled; use ST text.");
@@ -112,7 +131,7 @@ namespace Te1000Daemon
             {
                 string path = p.Str(key);
                 if (string.IsNullOrEmpty(path)) continue;
-                if (path != "TIPC" && path != "TIPC^MainPLC" && !Under(path, PlcRoot))
+                if (path != "TIPC" && path != "TIPC^" + PlcDirectory && !Under(path, PlcRoot))
                     throw new BridgeException("Path is outside the configured PLC project: " + path);
                 if (path.Split('^').Length > 64 || path.Contains("_Libraries") || path.Contains(".."))
                     throw new BridgeException("Unsupported PLC path: " + path);

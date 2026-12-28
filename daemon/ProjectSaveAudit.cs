@@ -24,6 +24,8 @@ namespace Te1000Daemon
         private readonly Dictionary<string, string> _newIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, HashSet<string>> _methods = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _newMethods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, int> _memberTypes = new Dictionary<string, int>();
         private string _blocked;
         private Json.JObj _report;
 
@@ -169,12 +171,11 @@ namespace Te1000Daemon
 
         public void BeforeObjectWrite(string path, bool create, int type = 604, string methodOwner = null)
         {
-            Begin();
             string prefix = OfflinePolicy.PlcRoot + "^";
             if (!path.StartsWith(prefix, StringComparison.Ordinal)) throw new BridgeException("Invalid audited object path.");
             string objectPath = path.Substring(prefix.Length);
             string method = null;
-            if (type == 609)
+            if (type == 609 || methodOwner != null)
             {
                 string owner = methodOwner ?? path.Substring(0, path.LastIndexOf('^'));
                 if (!owner.StartsWith(prefix, StringComparison.Ordinal) || !path.StartsWith(owner + "^", StringComparison.Ordinal))
@@ -182,14 +183,31 @@ namespace Te1000Daemon
                 method = path.Substring(owner.Length + 1);
                 objectPath = owner.Substring(prefix.Length);
             }
-            string extension = type == 615 ? ".TcGVL" : type == 605 || type == 606 || type == 623 ? ".TcDUT" : ".TcPOU";
-            string relative = Path.Combine("MainPLC", objectPath.Replace('^', Path.DirectorySeparatorChar) + extension);
+            bool isInterface = type == 618 || type == 610 || type == 612 || type == 654 || type == 655;
+            string extension = isInterface ? ".TcIO" : type == 615 ? ".TcGVL" :
+                type == 605 || type == 606 || type == 623 ? ".TcDUT" : ".TcPOU";
+            string relative = Path.Combine(OfflinePolicy.PlcDirectory, objectPath.Replace('^', Path.DirectorySeparatorChar) + extension);
+            if (type == 601)
+            {
+                Begin();
+                _folders.Add(objectPath.Replace('^', '\\'));
+                _report["expectedFolders"] = new Json.JArr(_folders.Cast<object>());
+                Persist();
+                return;
+            }
+            if (OfflinePolicy.LibraryLayout && method != null && _created.Contains(relative))
+                throw new BridgeException("Save and audit a new owner before editing its members.");
+            if (OfflinePolicy.LibraryLayout && method != null && method.Contains("^") &&
+                _newMethods.Contains(relative + "^" + method.Split('^')[0]))
+                throw new BridgeException("Save and audit a property before adding its accessors.");
+            Begin();
             _expected.Add(relative);
             if (method != null)
             {
                 HashSet<string> methods;
                 if (!_methods.TryGetValue(relative, out methods)) _methods[relative] = methods = new HashSet<string>(StringComparer.Ordinal);
                 methods.Add(method);
+                _memberTypes[relative + "^" + method] = type;
                 if (create) _newMethods.Add(relative + "^" + method);
             }
             else if (create) _created.Add(relative);
@@ -245,8 +263,17 @@ namespace Te1000Daemon
         public Json.JObj Preview()
         {
             AssertUnchanged();
-            return Changes().Set("expectedObjects", new Json.JArr(_expected.Cast<object>()))
+            var preview = Changes().Set("expectedObjects", new Json.JArr(_expected.Cast<object>()))
+                .Set("expectedFolders", new Json.JArr(_folders.Cast<object>()))
                 .Set("hasEditBatch", _before != null).Set("warning", "File.SaveAll may change project metadata. Preview cannot predict COM save effects or guarantee transactional rollback.");
+            if (OfflinePolicy.LibraryLayout)
+            {
+                var xml = Xml(File.ReadAllBytes(Path.Combine(_root, OfflinePolicy.PlcDirectory, OfflinePolicy.PlcDirectory + ".plcproj")));
+                if (!xml.Descendants().Any(e => e.Name.LocalName == "None" &&
+                    (string)e.Attribute("Include") == OfflinePolicy.PlcDirectory + ".tmc"))
+                    preview["initialBuildWarning"] = "Missing TMC reference. First build can change PLC task and project metadata on SaveAll. Review the initial project baseline before building.";
+            }
+            return preview;
         }
 
         public Json.JObj Report()
@@ -306,22 +333,30 @@ namespace Te1000Daemon
             if (ext == ".plcproj" && before != null)
             {
                 var a = Xml(before); var b = Xml(after);
+                foreach (string folder in _folders)
+                {
+                    var entries = b.Descendants().Where(e => e.Name.LocalName == "Folder" &&
+                        (string)e.Attribute("Include") == folder).ToList();
+                    if (entries.Count != 1 || entries[0].HasElements || entries[0].Attributes().Count() != 1)
+                        return "unexpected_folder_metadata";
+                    entries[0].Remove();
+                }
                 foreach (string created in _created)
                 {
-                    string include = created.Substring("MainPLC\\".Length);
+                    string include = created.Substring(OfflinePolicy.PlcDirectory.Length + 1);
                     var matches = b.Descendants().Where(e => e.Name.LocalName == "Compile" && string.Equals((string)e.Attribute("Include"), include, StringComparison.OrdinalIgnoreCase)).ToList();
                     if (matches.Count != 1) return "unexpected_project_references";
                     matches[0].Remove();
                 }
                 return XNode.DeepEquals(a, b) ? "expected_project_references_or_formatting" : "critical_plc_project_metadata";
             }
-            if ((ext == ".tcpou" || ext == ".tcdut" || ext == ".tcgvl") && _expected.Contains(file))
+            if ((ext == ".tcio" || ext == ".tcpou" || ext == ".tcdut" || ext == ".tcgvl") && _expected.Contains(file))
             {
                 if (before == null)
                 {
                     if (!_created.Contains(file)) return "unexpected_new_pou";
-                    string element = ext == ".tcgvl" ? "GVL" : ext == ".tcdut" ? "DUT" : "POU";
-                    var pous = Xml(after).Descendants().Where(e => e.Name.LocalName == element).ToList();
+                    string element = ext == ".tcio" ? "Itf" : ext == ".tcgvl" ? "GVL" : ext == ".tcdut" ? "DUT" : "POU";
+                    var pous = Xml(after).Descendants().Where(e => String.Equals(e.Name.LocalName, element, StringComparison.OrdinalIgnoreCase)).ToList();
                     Guid id;
                     if (pous.Count != 1 || (string)pous[0].Attribute("Name") != Path.GetFileNameWithoutExtension(file) || !Guid.TryParse((string)pous[0].Attribute("Id"), out id)) return "critical_new_pou_identity";
                     string previous;
@@ -338,8 +373,35 @@ namespace Te1000Daemon
                         string[] parts = methodPath.Split('^');
                         string name = parts[parts.Length - 1];
                         string folder = parts.Length == 1 ? "" : string.Join("\\", parts.Take(parts.Length - 1)) + "\\";
-                        var oldMethods = a.Descendants().Where(e => e.Name.LocalName == "Method" && (string)e.Attribute("Name") == name && ((string)e.Attribute("FolderPath") ?? "") == folder).ToList();
-                        var newMethods = b.Descendants().Where(e => e.Name.LocalName == "Method" && (string)e.Attribute("Name") == name && ((string)e.Attribute("FolderPath") ?? "") == folder).ToList();
+                        int memberType = _memberTypes[file + "^" + methodPath];
+                        if (memberType == 613 || memberType == 614 || memberType == 654 || memberType == 655)
+                        {
+                            if (parts.Length != 2 || name != (memberType == 613 || memberType == 654 ? "Get" : "Set")) return "critical_accessor_path";
+                            foreach (var doc in new[] { a, b })
+                            {
+                                var accessors = doc.Descendants().Where(e => e.Name.LocalName == "Property" &&
+                                    (string)e.Attribute("Name") == parts[0] && String.IsNullOrEmpty((string)e.Attribute("FolderPath")))
+                                    .Elements().Where(e => e.Name.LocalName == name).ToList();
+                                string key = file + "^" + methodPath;
+                                if (_newMethods.Contains(key))
+                                {
+                                    if (doc == a && accessors.Count == 0) continue;
+                                    Guid accessorId; string previous;
+                                    if (doc == a || accessors.Count != 1 || !Guid.TryParse((string)accessors[0].Attribute("Id"), out accessorId) ||
+                                        (_newIds.TryGetValue(key, out previous) && previous != accessorId.ToString()))
+                                        return "critical_accessor_identity";
+                                    _newIds[key] = accessorId.ToString();
+                                    accessors[0].Remove();
+                                    continue;
+                                }
+                                if (accessors.Count != 1) return "critical_accessor_identity";
+                                accessors[0].Elements().Where(e => e.Name.LocalName == "Implementation").Remove();
+                            }
+                            continue;
+                        }
+                        string member = memberType == 611 || memberType == 612 ? "Property" : "Method";
+                        var oldMethods = a.Descendants().Where(e => e.Name.LocalName == member && (string)e.Attribute("Name") == name && ((string)e.Attribute("FolderPath") ?? "") == folder).ToList();
+                        var newMethods = b.Descendants().Where(e => e.Name.LocalName == member && (string)e.Attribute("Name") == name && ((string)e.Attribute("FolderPath") ?? "") == folder).ToList();
                         if (newMethods.Count != 1) return "critical_method_identity";
                         if (_newMethods.Contains(file + "^" + name))
                         {
@@ -360,8 +422,8 @@ namespace Te1000Daemon
                     return XNode.DeepEquals(a, b) ? "expected_method_code_or_creation" : "critical_pou_identity_or_structure";
                 }
                 // Names, IDs, child objects and all other metadata must remain identical.
-                foreach (var node in a.Descendants().Where(e => e.Name.LocalName == "POU" || e.Name.LocalName == "DUT" || e.Name.LocalName == "GVL").Elements().Where(e => e.Name.LocalName == "Declaration" || e.Name.LocalName == "Implementation").ToList()) node.Remove();
-                foreach (var node in b.Descendants().Where(e => e.Name.LocalName == "POU" || e.Name.LocalName == "DUT" || e.Name.LocalName == "GVL").Elements().Where(e => e.Name.LocalName == "Declaration" || e.Name.LocalName == "Implementation").ToList()) node.Remove();
+                foreach (var node in a.Descendants().Where(e => e.Name.LocalName == "Itf" || e.Name.LocalName == "POU" || e.Name.LocalName == "DUT" || e.Name.LocalName == "GVL").Elements().Where(e => e.Name.LocalName == "Declaration" || e.Name.LocalName == "Implementation").ToList()) node.Remove();
+                foreach (var node in b.Descendants().Where(e => e.Name.LocalName == "Itf" || e.Name.LocalName == "POU" || e.Name.LocalName == "DUT" || e.Name.LocalName == "GVL").Elements().Where(e => e.Name.LocalName == "Declaration" || e.Name.LocalName == "Implementation").ToList()) node.Remove();
                 return XNode.DeepEquals(a, b) ? "expected_pou_code" : "critical_pou_identity_or_structure";
             }
             return "unexpected_engineering_file";
@@ -392,6 +454,23 @@ namespace Te1000Daemon
             return Execute(save, "File.SaveAll");
         }
 
+        internal Json.JObj LibraryMetadata()
+        {
+            var project = Xml(File.ReadAllBytes(Path.Combine(_root, OfflinePolicy.PlcDirectory, OfflinePolicy.PlcDirectory + ".plcproj")));
+            var metadata = new Json.JObj();
+            foreach (var node in project.Root.Elements().Where(n => n.Name.LocalName == "PropertyGroup").Elements())
+                if (new[] { "Title", "Company", "ProjectVersion", "DefaultNamespace", "Namespace", "Author" }.Contains(node.Name.LocalName))
+                    metadata[node.Name.LocalName] = node.Value;
+            return metadata;
+        }
+
+        internal Json.JObj Export(Action export)
+        {
+            AssertCanCloseOrCreate();
+            if (_last == null) throw new BridgeException("Save and audit before exporting a library.");
+            return Execute(export, "library_export");
+        }
+
         public Json.JObj Build(Action build)
         {
             AssertUnblocked();
@@ -410,6 +489,14 @@ namespace Te1000Daemon
                 var after = Snapshot();
                 bool unsafeChange;
                 var changes = Compare(after, out unsafeChange);
+                if (OfflinePolicy.LibraryLayout && operationName == "File.SaveAll")
+                {
+                    string project = Path.Combine(OfflinePolicy.PlcDirectory, OfflinePolicy.PlcDirectory + ".plcproj");
+                    byte[] xml;
+                    if (!after.TryGetValue(project, out xml) || Classify(project, _before[project], xml) != "expected_project_references_or_formatting" ||
+                        _expected.Any(file => !after.ContainsKey(file)) ||
+                        _newMethods.Any(key => !_newIds.ContainsKey(key))) unsafeChange = true;
+                }
                 _report["changes"] = changes; _report["afterHashes"] = Hashes(after);
                 _report["gitDiffAfter"] = Git("diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--", ".");
                 _report["saved"] = operationName == "File.SaveAll"; _report["safe"] = !unsafeChange;
@@ -431,7 +518,7 @@ namespace Te1000Daemon
                 else if (File.Exists(_baseline))
                     File.Move(_baseline, _baseline + ".pre-build-" + Guid.NewGuid().ToString("N"));
                 File.Delete(_journal); // Only the successful audited protocol retires pending.
-                _last = after; _before = null; _checkpoint = null; _expected.Clear(); _created.Clear(); _newIds.Clear(); _methods.Clear(); _newMethods.Clear();
+                _last = after; _before = null; _checkpoint = null; _expected.Clear(); _created.Clear(); _newIds.Clear(); _methods.Clear(); _newMethods.Clear(); _memberTypes.Clear(); _folders.Clear();
                 return _report;
             }
             catch (Exception ex)

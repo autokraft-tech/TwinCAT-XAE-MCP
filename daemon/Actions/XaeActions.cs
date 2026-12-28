@@ -384,7 +384,7 @@ namespace Te1000Daemon
                 dynamic dte = ctx.Dte();
                 dynamic sm = ctx.SysManager();
                 sm.ConfigurationManager.ActiveTargetPlatform = "TwinCAT RT (x64)";
-                string plcProject = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(OfflinePolicy.SolutionPath), "MainPLC", "MainPLC.plcproj");
+                string plcProject = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(OfflinePolicy.SolutionPath), OfflinePolicy.PlcDirectory, OfflinePolicy.PlcDirectory + ".plcproj");
                 if (!System.IO.File.Exists(plcProject)) throw new BridgeException("PLC project not found: " + plcProject);
                 dynamic build = dte.Solution.SolutionBuild;
                 build.BuildProject("Debug|TwinCAT RT (x64)", plcProject, true);

@@ -16,6 +16,10 @@ if (@(Get-Process -Name TcXaeShell,devenv -ErrorAction SilentlyContinue).Count) 
     throw 'Close XAE sessions normally after audited save, offline build and full diff review before switching. No session was closed.'
 }
 $solution = Join-Path $Checkout 'MySPT_Machine\MySPT_Machine.sln'
+if (Test-Path -LiteralPath (Join-Path $Checkout 'NexPlcLibraries.sln')) {
+    if (Test-Path -LiteralPath $solution) { throw 'Ambiguous checkout layout.' }
+    $solution = Join-Path $Checkout 'NexPlcLibraries.sln'
+}
 $sha = [Security.Cryptography.SHA256]::Create()
 try {
     $solutionKey = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($solution.ToUpperInvariant())))).Replace('-','')

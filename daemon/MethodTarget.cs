@@ -14,7 +14,7 @@ namespace Te1000Daemon
 
         internal static string Resolve(string path, string plcRoot, Func<string, Node> read)
         {
-            string prefix = plcRoot + "^03_POUs^";
+            string prefix = plcRoot + "^" + OfflinePolicy.PouFolder + "^";
             if (!path.StartsWith(prefix, StringComparison.Ordinal) || path.Split('^').Length > 64)
                 throw new BridgeException("Method is outside the configured POUs.");
             string current = path;

@@ -10,6 +10,8 @@ namespace Te1000Daemon
     internal static class OfflinePolicy
     {
         public static string SolutionPath;
+        public static bool LibraryLayout { get { return Path.GetFileName(SolutionPath) == "NexPlcLibraries.sln"; } }
+        public static string PlcDirectory { get { return LibraryLayout ? "NexPlcLibraries" : "MainPLC"; } }
         public static string PlcRoot = "TIPC^MainPLC^MainPLCProject";
     }
     public sealed class BridgeException : Exception { public BridgeException(string text) : base(text) { } }
@@ -232,6 +234,32 @@ internal static class ProjectSaveAuditTests
             var restarted = new ProjectSaveAudit(OfflinePolicy.SolutionPath);
             Check(!restarted.Recovered, "build does not establish a saved recovery baseline");
             Reject(() => Begin(restarted), "build requires subsequent audited SaveAll before restart editing");
+        });
+        Run(audit => {
+            Reject(() => audit.Export(() => {}), "Export requires an audited save");
+            Begin(audit);
+            audit.Save(() => {});
+            Check(audit.Export(() => {}).Bool("safe"), "Clean export must be audited");
+            Reject(audit.AssertCanCloseOrCreate, "Save again after library export");
+        });
+        Run(audit => {
+            Begin(audit);
+            audit.Save(() => {});
+            Reject(() => audit.Export(() => Write("fixture.tsproj", Project.Replace("851", "852"))),
+                "Export must not change task metadata");
+        });
+        Run(audit => {
+            string owner = OfflinePolicy.PlcRoot + "^03_POUs^FB_Test";
+            audit.BeforeObjectWrite(owner + "^Value", true, 611, owner);
+            string property = "<Property Name='Value' Id='{11111111-2222-3333-4444-555555555555}'/>";
+            string saved = Pou.Replace("</POU>", property + "</POU>");
+            Check(audit.Save(() => Write("MainPLC/03_POUs/FB_Test.TcPOU", saved)).Bool("safe"), "Direct property creation");
+            audit.BeforeObjectWrite(owner + "^Value^Get", true, 613, owner);
+            string withGetter = saved.Replace(property, property.Replace("/>", "><Get Id='{22222222-2222-3333-4444-555555555555}'/></Property>"));
+            Check(audit.Save(() => Write("MainPLC/03_POUs/FB_Test.TcPOU", withGetter)).Bool("safe"), "Getter creation");
+            audit.BeforeObjectWrite(owner + "^Value^Get", false, 613, owner);
+            Reject(() => audit.Save(() => Write("MainPLC/03_POUs/FB_Test.TcPOU", withGetter.Replace("value := 1", "value := 5"))),
+                "Getter scope cannot change the FB body");
         });
         Console.WriteLine("save audit fixture tests passed (" + _checks + " checks; no COM or PLC files accessed)");
         return 0;

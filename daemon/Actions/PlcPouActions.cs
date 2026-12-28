@@ -277,6 +277,19 @@ namespace Te1000Daemon
         // ====================================================================
 
         // plc_pou_get_decl (L6162-6184)
+        internal static void AssertTextReadable(int type, bool implementation)
+        {
+            if (type == 654 || type == 655)
+                throw new BridgeException("Interface accessor marker: read the parent property declaration instead.");
+            if (!implementation && type != 602 && type != 603 && type != 604 && type != 605 && type != 606 &&
+                type != 607 && type != 609 && type != 610 && type != 611 && type != 612 && type != 613 &&
+                type != 614 && type != 615 && type != 618 && type != 623)
+                throw new BridgeException("No supported declaration on this item type.");
+            if (implementation && type != 602 && type != 603 && type != 604 && type != 608 &&
+                type != 609 && type != 613 && type != 614 && type != 616)
+                throw new BridgeException("No implementation on this item type.");
+        }
+
         private static Json.JObj GetDecl(ActionContext ctx)
         {
             string path = ctx.Payload.Str("path");
@@ -285,18 +298,8 @@ namespace Te1000Daemon
             dynamic sm = ctx.SysManager();
             dynamic item = ComHelpers.GetTreeItem(sm, path);
 
-            string declText;
-            try
-            {
-                declText = PouHelper.GetDeclaration((object)item);
-            }
-            catch (Exception ex)
-            {
-                throw new BridgeException("get_decl: '" + path +
-                    "' has no declaration text (it is an implementation-only object such as an Action or Transition). Use get_impl instead. (underlying: " +
-                    ex.Message + ")");
-            }
-
+            AssertTextReadable(((ITcSmTreeItem)(object)item).ItemType, false);
+            string declText = PouHelper.GetDeclaration((object)item);
             return BuildTextReadResult(declText, ctx.Payload, path);
         }
 
@@ -309,6 +312,7 @@ namespace Te1000Daemon
             dynamic sm = ctx.SysManager();
             dynamic item = ComHelpers.GetTreeItem(sm, path);
 
+            AssertTextReadable(((ITcSmTreeItem)(object)item).ItemType, true);
             object language = TryGetLanguage(item);
 
             if (IsGraphicalLanguage(language))
@@ -752,7 +756,9 @@ namespace Te1000Daemon
             int type = ((ITcSmTreeItem)(object)item).ItemType;
             OfflinePolicy.AssertObjectType(type);
             string methodOwner = AssertMethodParent(sm, path, type);
-            string keyword = type == 609 ? "METHOD" : type == 604 ? "FUNCTION_BLOCK" : "TYPE";
+            if (type == 601 || type == 613 || type == 614 || type == 654 || type == 655) throw new BridgeException("No editable declaration for this item.");
+            string keyword = type == 609 || type == 610 ? "METHOD" : type == 604 ? "FUNCTION_BLOCK" :
+                type == 603 ? "FUNCTION" : type == 618 ? "INTERFACE" : type == 611 || type == 612 ? "PROPERTY" : "TYPE";
             Match header = Regex.Match(declText, @"(?i)\A\s*(?:\{[^}]*\}\s*)*" + keyword + @"\s+(?:(?:FINAL|ABSTRACT|PUBLIC|PRIVATE|PROTECTED|INTERNAL)\s+)*([A-Za-z_][A-Za-z0-9_]*)\b");
             bool gvlHeader = type == 615 && Regex.IsMatch(declText, @"(?i)\A\s*(?:\{[^}]*\}\s*)*VAR_GLOBAL\b");
             if (type == 615 ? !gvlHeader : !header.Success || header.Groups[1].Value != (string)item.Name)
@@ -830,7 +836,7 @@ namespace Te1000Daemon
             int type = ((ITcSmTreeItem)(object)item).ItemType;
             OfflinePolicy.AssertObjectType(type);
             string methodOwner = AssertMethodParent(sm, path, type);
-            if (type != 604 && type != 609) throw new BridgeException("DUTs and GVLs have declarations only; ST implementation writes are disabled.");
+            if (type != 604 && type != 609 && type != 603 && type != 613 && type != 614) throw new BridgeException("DUTs and GVLs have declarations only; ST implementation writes are disabled.");
             AssertImplementationWrite(ctx.Payload, PouHelper.GetImplementation((object)item), type, PouHelper.GetImplementationLanguage((object)item));
             ctx.Session.BeforeObjectWrite(path, false, type, methodOwner);
             try { PouHelper.SetImplementationText((object)item, ctx.Payload.Str("implText")); ctx.Session.AfterObjectWrite(); }
@@ -1298,8 +1304,8 @@ namespace Te1000Daemon
         private static void AssertContentHash(Json.JObj payload, string text, int type)
         {
             string expected = payload.Str("expectedHash");
-            if (expected == null && type == 604) return; // Preserve the validated FB API.
-            if (expected != ProjectSaveAudit.Hash(System.Text.Encoding.UTF8.GetBytes(text)))
+            if (expected == null && type == 604 && !OfflinePolicy.LibraryLayout) return; // Preserve the validated FB API.
+            if (expected != ProjectSaveAudit.Hash(System.Text.Encoding.UTF8.GetBytes(text ?? "")))
                 throw new BridgeException("Content hash mismatch; read the current object before writing.");
         }
 
@@ -1309,8 +1315,33 @@ namespace Te1000Daemon
             AssertContentHash(payload, text, type);
         }
 
+        private static string LibraryOwner(ITcSmTreeItem parent, string path, int type)
+        {
+            int expected = type == 610 || type == 612 ? 618 : type == 609 || type == 611 ? 604 :
+                type == 613 || type == 614 ? 611 : type == 654 || type == 655 ? 612 : 601;
+            if (parent.PathName != path || parent.ItemType != expected)
+                throw new BridgeException("Wrong library object parent.");
+            if (expected == 611 || expected == 612)
+                return LibraryOwner(parent.Parent, path.Substring(0, path.LastIndexOf('^')), expected);
+            string owner = expected == 601 ? null : path;
+            while (path != OfflinePolicy.PlcRoot)
+            {
+                path = path.Substring(0, path.LastIndexOf('^'));
+                parent = parent.Parent;
+                if (parent.PathName != path || parent.ItemType != (path == OfflinePolicy.PlcRoot ? 600 : 601))
+                    throw new BridgeException("Library object ancestry mismatch.");
+            }
+            return owner;
+        }
+
         private static string AssertMethodParent(dynamic sm, string path, int type)
         {
+            if (OfflinePolicy.LibraryLayout)
+            {
+                var target = (ITcSmTreeItem)(object)ComHelpers.GetTreeItem(sm, path);
+                if (target.PathName != path) throw new BridgeException("Library target identity mismatch.");
+                return LibraryOwner(target.Parent, path.Substring(0, path.LastIndexOf('^')), type);
+            }
             if (type != 609) return null;
             string owner = MethodTarget.Resolve(path, OfflinePolicy.PlcRoot, delegate(string current) {
                 var item = (ITcSmTreeItem)(object)ComHelpers.GetTreeItem(sm, current);
@@ -1382,7 +1413,13 @@ namespace Te1000Daemon
 
             if (subType == 609) vInfo = new object[] { language, returnType, "PUBLIC" };
             if (subType == 605 || subType == 606 || subType == 615) vInfo = null;
-            ctx.Session.BeforeObjectWrite(parent + "^" + name, true, subType);
+            if (subType == 613 || subType == 614 || subType == 654 || subType == 655)
+            {
+                if (name != (subType == 613 || subType == 654 ? "Get" : "Set")) throw new BridgeException("Invalid accessor name.");
+                vInfo = subType >= 654 ? null : new object[] { language };
+            }
+            string owner = OfflinePolicy.LibraryLayout ? LibraryOwner(typedParent, parent, subType) : null;
+            ctx.Session.BeforeObjectWrite(parent + "^" + name, true, subType, owner);
             try
             {
                 dynamic child = parentItem.CreateChild(name, subType, before, vInfo);
@@ -1415,6 +1452,9 @@ namespace Te1000Daemon
         {
             switch (subType)
             {
+                case 610:
+                case 612:
+                    return new object[] { returnType };
                 case 603:
                     if (string.IsNullOrWhiteSpace(returnType)) throw new BridgeException("returnType is required for Function (subType 603)");
                     return new object[] { language, returnType };

@@ -58,7 +58,7 @@ node daemon/test-ping.js
 3. 在固定 checkout 的明确授权非 main 分支上使用独立 Dev EXE 和 `nexplc_xae_dev`。按 [开发流程](docs/DEVELOPMENT_WORKFLOW.md) 生成精确权限 Profile，再 [安装并启动任务](docs/XAE_LIFECYCLE.md)。
 4. Dev MCP 从 Profile 复制完整 env，保持 `TE1000_DAEMON_AUTOSTART=0`。先调用 `xae {"action":"status"}` 核对精确 Solution 和身份。
 
-客户端接入和规范加载见 [MCP 配置](docs/MCP_CONFIGURATION.md)。目前 Profile 生成器和保存/构建映射针对已验收的 NexPlc 布局，不支持直接套用于任意工程结构。
+客户端接入和规范加载见 [MCP 配置](docs/MCP_CONFIGURATION.md)。默认使用 NexPlc 布局。独立的 [NexPlcLibraries 配置](docs/PLC_OBJECT_API.md#nexplclibraries) 需要显式授权，首次构建的任务元数据仍需人工验收。
 
 ## PLC 编辑示例
 
@@ -89,7 +89,7 @@ $profileFile = '<LOCAL_PROFILE.json>'
 
 计划任务使用当前用户 InteractiveToken/LeastPrivilege，`-AtLogon` 可省略。PID/启动时间、SID/session、Solution、EXE、Named Pipe、策略和 owned lease 共同识别实例。stop 检查未保存内容和审计，只正常关闭自有 XAE。客户端不能扩权；raw pipe 同样受服务端限制。
 
-不强制结束用户 XAE，不删 journal/lease 清锁。超时或断线先诊断，不重放写入。
+[只读会话异常退出](docs/XAE_LIFECYCLE.md#read-only-recovery) 可按单份租约人工授权恢复。禁止强制结束用户 XAE 或删除 journal/lease 清锁。超时或断线先诊断，不重放写入。
 
 ## 测试与限制
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 
 namespace Te1000Daemon
 {
@@ -290,30 +291,23 @@ namespace Te1000Daemon
         // Maps to SaveAsLibrary. ITcPlcIECProject on the project INSTANCE node.
         private static Json.JObj SaveAsLibrary(ActionContext ctx)
         {
-            string file = ctx.Payload.Str("file");
-            if (string.IsNullOrWhiteSpace(file)) throw new BridgeException("file is required");
-            bool install = false;
-            if (ctx.Payload.Has("install")) install = ctx.Payload.Bool("install");
-
             dynamic sm = ctx.SysManager();
-            string treePath = ResolvePlcRootPath(ctx, sm, ctx.Payload.Str("treePath"));
-            dynamic item = ComHelpers.GetTreeItem(sm, treePath);
-
-            try
-            {
-                PlcProjectHelper.SaveAsLibrary((object)item, file, install);
-            }
-            catch (Exception ex)
-            {
-                throw new BridgeException("node '" + treePath +
-                    "' does not implement ITcPlcIECProject (use the nested project instance node): " + ex.Message);
-            }
-
-            var data = new Json.JObj();
-            data["treePath"] = treePath;
-            data["file"] = file;
-            data["installed"] = install;
-            return data;
+            ctx.Session.AssertSolution();
+            ctx.Session.AssertSaved();
+            object item = ComHelpers.GetTreeItem(sm, OfflinePolicy.PlcRoot);
+            if (!(item is TCatSysManagerLib.ITcPlcIECProject)) throw new BridgeException("Expected the pinned IEC project.");
+            string directory = Path.Combine(Path.GetTempPath(), "XaeExport-" + Guid.NewGuid().ToString("N"));
+            string file = Path.Combine(directory, OfflinePolicy.PlcDirectory + ".library");
+            var report = ctx.Session.SaveAudit.Export(delegate {
+                GitCheckout.AssertPinned();
+                Directory.CreateDirectory(directory);
+                PlcProjectHelper.SaveAsLibrary(item, file, false);
+                GitCheckout.AssertPinned();
+            });
+            if (!File.Exists(file) || new FileInfo(file).Length == 0)
+                throw new BridgeException("XAE did not produce a library. Inspect diagnostics before continuing.");
+            return new Json.JObj().Set("file", file).Set("installed", false)
+                .Set("sha256", ProjectSaveAudit.Hash(File.ReadAllBytes(file))).Set("auditArchive", report["archive"]);
         }
 
         // ===================================================================

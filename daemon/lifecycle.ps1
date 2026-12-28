@@ -35,11 +35,13 @@ if ($binary -like '*\bin\Release\*') { throw 'Lifecycle commands cannot manage p
 if ($envMap.TE1000_GIT_WORKFLOW) {
     if ($Action -notin @('status','diagnose','stop')) { Assert-XaeGitProfile $envMap }
 }
-elseif ($solution -eq $production) { throw 'The primary checkout requires explicit single-checkout branch authorization.' }
+elseif ($solution -eq $production -or $solution -eq (Join-Path $productionRoot 'NexPlcLibraries.sln')) { throw 'The primary checkout requires explicit single-checkout branch authorization.' }
 foreach ($root in $envMap.TE1000_WRITE_ROOTS.Split(';')) {
     if ($Action -ne 'stop') { Assert-XaeWriteRoot $root $envMap.TE1000_PLC_ROOT $solution }
 }
-if ($envMap.TE1000_PLC_WRITE_TYPES -notmatch '^(604|609|605|606|615)(;(604|609|605|606|615))*$') { throw 'Unsupported startup write type.' }
+$allowed = @('604','609','605','606','615')
+if ($solution -eq (Join-Path $productionRoot 'NexPlcLibraries.sln')) { $allowed += @('601','603','610','611','612','613','614','618','654','655') }
+if (@($envMap.TE1000_PLC_WRITE_TYPES.Split(';') | Where-Object { $_ -notin $allowed }).Count) { throw 'Unsupported startup write type.' }
 function Get-Sha([string]$Text) {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)))).Replace('-','').ToLowerInvariant() }

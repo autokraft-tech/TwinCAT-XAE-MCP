@@ -17,10 +17,11 @@ function Get-XaeGitIdentity([string]$Checkout) {
 
 function Assert-XaeGitProfile($Environment) {
     $identity = Get-XaeGitIdentity $Environment.TE1000_GIT_CHECKOUT
+    $layout = if ($Environment.TE1000_PROJECT_NAME -ceq 'NexPlcLibraries') { 'NexPlcLibraries.sln' } else { 'MySPT_Machine\MySPT_Machine.sln' }
     if ($Environment.TE1000_GIT_WORKFLOW -ne 'single-checkout' -or
         $identity.common -ne (Join-Path $identity.root '.git') -or
         $identity.branch -cne $Environment.TE1000_GIT_BRANCH -or $identity.head -cne $Environment.TE1000_GIT_HEAD -or
-        $Environment.TE1000_MCP_SOLUTION_PATH -ne (Join-Path $identity.root 'MySPT_Machine\MySPT_Machine.sln')) {
+        $Environment.TE1000_MCP_SOLUTION_PATH -ne (Join-Path $identity.root $layout)) {
         throw 'Pinned checkout/branch/commit/solution mismatch. Preserve the session and reauthorize only after normal shutdown.'
     }
 }
