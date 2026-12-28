@@ -19,3 +19,5 @@ const checkout = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", 
 if (checkout.status !== 0) process.exit(checkout.status || 1);
 const branchSwitch = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(__dirname, "switch-branch.test.ps1")], { stdio: "inherit", windowsHide: true });
 if (branchSwitch.status !== 0) process.exit(branchSwitch.status || 1);
+const recovery = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(__dirname, "dev-recovery.test.ps1")], { stdio: "inherit", windowsHide: true });
+if (recovery.status !== 0) process.exit(recovery.status || 1);

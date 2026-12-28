@@ -50,3 +50,20 @@ GUI 并发、真实 COM 写超时/晚返回、全部崩溃点、断电及非标�
 ## Output cleanup and recovery evidence
 
 Ordinary temporary reports, build output and disposable task data are not source. Preserve Pending Journals, leases, audit baselines, failure workspaces and audit archives while any running instance, unknown write result, unfinished audit or recovery dependency remains. Prove ownership and the absence of unique user modifications before cleanup; never clear recovery state to make Git clean or bypass a safety lock.
+
+## Dev 异常终止归档
+
+[resolve-dev-save.ps1](../daemon/resolve-dev-save.ps1) 是本机运维命令，仅用于 NexPlcLibraries 固定主 checkout 的非 main 开发分支。它处理旧 Dev 实例已退出、构建后 SaveAll 已知写盘但元数据审计拒绝的终态。原记录保持 blocked、safe=false。此操作不接受工程变化、不恢复旧会话、不创建成功基线，也不替代发布验收。禁止用来处理未知 COM 结果、未保存编辑、执行中或仍存活的实例。
+
+1. 在所有 XAE 与守护进程正常停止后，复核原始失败记录、对应归档、旧租约、构建前基线和 Git 差异。确认旧设备实例归属、变更范围、实际磁盘结果及每项偏移的原因。不能确认时继续保留现场。
+2. 使用 Windows PowerShell 5.1 在同一登录会话预览。检查 evidence 的历史策略、原提交和当前提交、受阻文件、changedSinceFailure、当前状态和文件哈希。仅当人工接受终止这一次失败会话并确认完整 review 指纹后，单独运行第二条命令。禁止自动将预览输出传给执行命令。
+
+~~~powershell
+& ./daemon/resolve-dev-save.ps1 -Checkout '<PLC_REPOSITORY>' | ConvertTo-Json -Depth 8
+& ./daemon/resolve-dev-save.ps1 -Checkout '<PLC_REPOSITORY>' -Approval '<人工批准的64位指纹>' -Reason '<复核依据与批准记录>'
+~~~
+
+3. 工具持有同一 Solution 互斥锁。仅支持唯一待处理日志、同身份失效 Dev 租约、匹配的预构建基线及连续的保存、离线构建、失败归档。只接受项目元数据类别，拒绝未知写入。先独占创建并刷盘 abandoned 回执，重新检查全部证据，再依次同目录改名保存原租约和原日志。最后一步之前 pending 仍阻断。原失败归档及旧基线不变。
+4. 核对回执、原始 SHA-256 和归档路径。中途失败或结果未知须停机保留所有文件，禁止自动重试或手动清锁。回执包含本机路径和摘要，不提交。若存在其他阻断，仍须独立解决。新开发须使用新的独立授权及新策略，不复用旧 Profile。
+
+预览涵盖 checkout 内除 .git 外的普通文件，包含被 Git 忽略的产物，拒绝链接。审批到执行期间禁止并行修改。该指纹依赖本机文件权限和人工核验，不提供防篡改签名或断电事务。运行离线测试前应先关闭 XAE 和守护进程，测试使用合成数据及独立临时状态目录。
