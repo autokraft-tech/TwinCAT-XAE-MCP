@@ -66,8 +66,76 @@ internal static class ProjectSaveAuditTests
         try { return Tests(); }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
+    // Only disposable, deliberately minimal parser fixtures, never opened by XAE.
+    private static void LibraryCreation(string scenario)
+    {
+        _dir = Path.Combine(Path.GetTempPath(), "nexplc-save-audit-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            const string old = "NexPlcLibraries", name = "NexPlc_Core";
+            const string oldId = "10000000-0000-0000-0000-000000000001";
+            const string newId = "10000000-0000-0000-0000-000000000002";
+            string id = scenario == "reuse" ? oldId : newId;
+            Func<string, string, string> entry = (n, g) => "<Project Name='" + n + "' GUID='" + g +
+                "' PrjFilePath='" + n + "\\" + n + ".plcproj'/>";
+            Func<string, string, string> file = (n, g) => "<Project><PropertyGroup><Name>" + n +
+                "</Name><ProjectGuid>" + g + "</ProjectGuid></PropertyGroup></Project>";
+            string manager = "<TcSmProject><Project ProjectGUID='10000000-0000-0000-0000-000000000003'><Plc>" +
+                entry(old, oldId) + "</Plc></Project></TcSmProject>";
+            Directory.CreateDirectory(Path.Combine(_dir, old));
+            OfflinePolicy.SolutionPath = Path.Combine(_dir, old + ".sln");
+            Write(old + ".sln", "offline fixture");
+            Write(old + ".tsproj", manager);
+            Write(old + "/" + old + ".plcproj", file(old, oldId));
+            Git("init -q"); Git("add .");
+            Git("-c user.name=Fixture -c user.email=fixture@invalid -c core.hooksPath=NUL commit -q -m fixture");
+            var audit = new ProjectSaveAudit(OfflinePolicy.SolutionPath);
+            var scope = EngineeringRoot.Require(name, "create");
+            audit.Bind(scope, "project_create_library", "fixture");
+            var names = new System.Collections.Generic.List<string> { old };
+            Reject(() => audit.PreviewLibrary(new System.Collections.Generic.List<string>()), "missing original root");
+            string hash = audit.PreviewLibrary(names).Str("previewHash");
+            Reject(() => audit.BeginLibrary(names, "wrong"), "wrong ticket");
+            Reject(() => audit.BeginLibrary(names, hash), "replayed ticket");
+            hash = audit.PreviewLibrary(names).Str("previewHash");
+            audit.BeginLibrary(names, hash);
+            Check(File.Exists(audit.Report().Str("journal")), "durable before CreateChild");
+            Action write = () => {
+                Directory.CreateDirectory(Path.Combine(_dir, name));
+                string body = file(name, id);
+                if (scenario == "compile") body = body.Replace("</Project>", "<Compile Include='MAIN'/></Project>");
+                Write(name + "/" + name + ".plcproj", body);
+                string updated = manager.Replace("</Plc>", entry(name, id) + "</Plc>");
+                if (scenario == "shared") updated = updated.Replace("<Plc>", "<Task/><Plc>");
+                Write(old + ".tsproj", updated);
+            };
+            if (scenario == "early") write();
+            audit.AfterObjectWrite();
+            Reject(() => audit.Save(() => {}), "no save without new preview");
+            audit.Preview();
+            if (scenario == "normal" || scenario == "early")
+            {
+                var result = audit.Save(() => { if (scenario == "normal") write(); });
+                Check(result.Bool("safe") && result.Str("projectGuid") == newId, "verified create");
+                Reject(() => audit.PreviewLibrary(names), "existing directory");
+            }
+            else
+            {
+                Reject(() => audit.Save(write), "invalid create " + scenario);
+                Check(audit.Report().Bool("blocked"), "locked after " + scenario);
+            }
+        }
+        finally { Cleanup(); }
+    }
+
     private static int Tests()
     {
+        Environment.SetEnvironmentVariable("TE1000_ROOT_MANIFEST",
+            "{\"version\":2,\"roots\":[{\"rootId\":\"NexPlc_Core\",\"manager\":\"NexPlcLibraries\"," +
+            "\"tree\":\"TIPC^NexPlc_Core^CoreProject\",\"project\":\"NexPlc_Core/NexPlc_Core.plcproj\"," +
+            "\"configuration\":\"Debug\",\"platform\":\"x64\",\"actions\":[\"read\",\"create\"]}]}");
+        foreach (string scenario in new[] { "normal", "early", "reuse", "shared", "compile" })
+            LibraryCreation(scenario);
         Run(audit => {
             Environment.SetEnvironmentVariable("TE1000_GIT_WORKFLOW", "single-checkout");
             Environment.SetEnvironmentVariable("TE1000_GIT_BRANCH", "fix/first");

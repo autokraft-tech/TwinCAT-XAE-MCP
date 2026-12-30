@@ -53,4 +53,32 @@ offlineSchemas.project_export_library = {
   inputSchema: z.object({}).strict(),
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 };
+const rootId = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+for (const name of ["tc_tree", "plc_pou", "plc_library", "project_changes", "project_save_preview",
+  "project_save", "project_save_audit", "xae_build", "project_export_library"]) {
+  const schema = offlineSchemas[name];
+  schema.inputSchema = schema.inputSchema.extend({
+    rootId: process.env.TE1000_ROOT_MANIFEST ? rootId : rootId.optional(),
+  });
+}
+const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+offlineSchemas.xae_probe = {
+  description: "Identify an already connected managed XAE session without starting or attaching.",
+  inputSchema: z.object({}).strict(), annotations: read,
+};
+offlineSchemas.xae_inspect = {
+  description: "Inspect the pinned, already connected session. Optional evidenceB2 schemaVersion 1 separates source, observation time and unavailable fields. PARTIAL does not prove a complete dependency graph.",
+  inputSchema: z.object({ sessionRef: z.string().min(1).max(128), rootId,
+    section: z.enum(["environment", "projects", "references", "dependencies"]) }).strict(),
+  annotations: read,
+};
+offlineSchemas.project_create_library = {
+  description: "Preview an absent, startup-pinned Empty PLC Template root. Create once with the returned previewHash. Never retries or saves. Follow with project_save_preview, project_save, project_save_audit.",
+  inputSchema: z.object({
+    rootId: z.enum(["NexPlc_Core", "NexPlc_Components", "NexPlc_Process", "NexPlc_Simulation"]),
+    action: z.enum(["preview", "create"]), expectedHash: z.literal("absent"),
+    previewHash: z.string().regex(/^[a-f0-9]{64}$/).length(64).optional(),
+  }).strict().refine(p => (p.action === "create") === (p.previewHash !== undefined)),
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+};
 module.exports = { offlineSchemas };

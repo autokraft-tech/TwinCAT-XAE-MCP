@@ -19,6 +19,7 @@ namespace Te1000Daemon
     {
         public static void Register(Dictionary<string, ActionHandler> h)
         {
+            h["project_create_library"] = CreateEmptyLibrary;
             h["plc_project_create"] = Create;
             h["plc_project_open"] = Open;
             h["plc_project_info"] = Info;
@@ -28,6 +29,44 @@ namespace Te1000Daemon
             h["plc_project_plcopen_export"] = PlcOpenExport;
             h["plc_project_plcopen_import"] = PlcOpenImport;
             h["plc_project_save_as_library"] = SaveAsLibrary;
+        }
+
+        private static Json.JObj CreateEmptyLibrary(ActionContext ctx)
+        {
+            ctx.Session.AssertRecoveredSaved();
+            ctx.Session.AssertSaved();
+            dynamic tipc = ComHelpers.GetTreeItem(ctx.SysManager(), "TIPC");
+            if ((string)tipc.PathName != "TIPC") throw new BridgeException("Unexpected PLC container.");
+            int count = (int)tipc.ChildCount;
+            var names = new List<string>();
+            for (int i = 1; i <= count; ++i)
+            {
+                dynamic child = ComHelpers.Child(tipc, i);
+                string name = child.Name;
+                if ((string)child.PathName != "TIPC^" + name) throw new BridgeException("Unexpected PLC path.");
+                names.Add(name);
+            }
+            var audit = ctx.Session.SaveAudit;
+            if (ctx.Payload.Str("action") == "preview") return audit.PreviewLibrary(names);
+            audit.BeginLibrary(names, ctx.Require("previewHash"));
+            try
+            {
+                GitCheckout.AssertPinned();
+                dynamic child = tipc.CreateChild(ctx.Root.Id, 0, "", ProjectSaveAudit.EmptyTemplate);
+                ctx.Cache.Invalidate("TIPC");
+                if (child == null || (string)child.Name != ctx.Root.Id ||
+                    (string)child.PathName != "TIPC^" + ctx.Root.Id || (int)tipc.ChildCount != count + 1)
+                    throw new BridgeException("Created PLC identity mismatch.");
+                ctx.Session.AssertRoot(ctx.Root);
+                ctx.Session.AfterObjectWrite();
+                return new Json.JObj().Set("state", "pending").Set("tree", ctx.Root.Tree)
+                    .Set("expectedFiles", audit.LibraryFiles());
+            }
+            catch
+            {
+                audit.Block("Indeterminate library creation. Preserve evidence and do not replay.");
+                throw;
+            }
         }
 
         // --- plc_project_create (L5629-5657) ---------------------------------
@@ -294,20 +333,27 @@ namespace Te1000Daemon
             dynamic sm = ctx.SysManager();
             ctx.Session.AssertSolution();
             ctx.Session.AssertSaved();
-            object item = ComHelpers.GetTreeItem(sm, OfflinePolicy.PlcRoot);
+            object item = ComHelpers.GetTreeItem(sm, ctx.PlcTree);
             if (!(item is TCatSysManagerLib.ITcPlcIECProject)) throw new BridgeException("Expected the pinned IEC project.");
             string directory = Path.Combine(Path.GetTempPath(), "XaeExport-" + Guid.NewGuid().ToString("N"));
-            string file = Path.Combine(directory, OfflinePolicy.PlcDirectory + ".library");
+            string file = Path.Combine(directory, ctx.DirectoryName + ".library");
+            string digest = null;
             var report = ctx.Session.SaveAudit.Export(delegate {
                 GitCheckout.AssertPinned();
+                if (Directory.Exists(directory)) throw new BridgeException("Export directory collision.");
                 Directory.CreateDirectory(directory);
+                if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0 || File.Exists(file))
+                    throw new BridgeException("Unsafe export destination.");
                 PlcProjectHelper.SaveAsLibrary(item, file, false);
                 GitCheckout.AssertPinned();
+                if (!File.Exists(file) || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0 ||
+                    (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0 || new FileInfo(file).Length == 0 ||
+                    Directory.GetFileSystemEntries(directory).Length != 1)
+                    throw new BridgeException("XAE did not produce a unique nonempty library. Inspect diagnostics before continuing.");
+                digest = ProjectSaveAudit.Hash(File.ReadAllBytes(file));
             });
-            if (!File.Exists(file) || new FileInfo(file).Length == 0)
-                throw new BridgeException("XAE did not produce a library. Inspect diagnostics before continuing.");
             return new Json.JObj().Set("file", file).Set("installed", false)
-                .Set("sha256", ProjectSaveAudit.Hash(File.ReadAllBytes(file))).Set("auditArchive", report["archive"]);
+                .Set("sha256", digest).Set("auditArchive", report["archive"]);
         }
 
         // ===================================================================

@@ -1,5 +1,25 @@
 # PLC 对象 API
 
+## 已有会话取证
+
+启用[多根配置](MCP_CONFIGURATION.md)后调用 xae_probe 空对象。只有 READY 返回的 sessionRef 与授权根可用于 xae_inspect，后者必填 sessionRef、rootId 和 section。environment 区分宿主与实际编译器，projects 回读路径，references 和 dependencies 报告直接引用及 effective、current 或 direct 来源。名称冲突、未解析版本和按名称判断的越界边须复核。缺失证据保留 null 和 PARTIAL，直接引用不能证明传递闭包或不存在环。
+
+### evidenceB2 字段
+
+协议 2 的 xae_inspect 响应可带 evidenceB2。只解释 schemaVersion 为 1 且 section 匹配的扩展。缺块或未知版本保留原字段，不自动调 status。每个观察含 value、source、observedAt（UTC）和 reason。false 是有效值。NO_SOURCE 表示没有可信来源，NOT_APPLICABLE 表示字段不适用，EMPTY 表示值为空，UNSUPPORTED_INTERFACE 表示不支持接口，READ_FAILED 表示读取失败，CONFLICT 表示版本约束矛盾。
+
+|section|可核实的字段与限制|
+|---|---|
+|environment|fields.versionFixed、fields.pinnedVersion 描述工程的激活版本约束。DTE.Version 和活动平台独立观察。不能用这些值推断 XAE Build、工程或实际编译器版本。|
+|projects|比对授权根与 NestedProject 的实际路径。身份不符则丢弃结果。projectGuid 仍无来源。|
+|references、dependencies|rows 按本次 references 顺序从 0 编号。显式库、占位符名、默认、有效、当前解析分别给出。仅旧视图允许 current 回退。星号版本保留并标记 floating，重复名称不合并。未取得集合时返回 null，确认无引用时返回空数组。|
+
+注册的仓库列表无法证明具体库来源。请求版本、Namespace、实际仓库和传递边仍未核实。按名称识别的冲突与自引用仅为调查线索。不得拼接多个请求推定同一时刻的完整图。
+
+NO_DAEMON、NO_SESSION、MISMATCH、UNSUPPORTED、BUSY、STALE_SESSION 都应停止本次取证。禁止改用 status、open_solution 或旧工具自动补查。下文的 status 仅适用于另获授权的普通工程流程。
+
+协议 2 中 tc_tree、plc_pou、plc_library、project_* 和 xae_build 必填 rootId。树路径与祖先必须属于同一根。保存先预览，禁止 save_all。构建按清单选择单个项目，核验平台，不切换平台。检查 lastBuildInfo、诊断来源与截断。implicitProjects 未知时 independentBuildVerified 为 false。project_export_library 仅允许同根已审计保存后导出到全新临时目录，返回 SHA-256，禁止安装。
+
 先调用 `xae {"action":"status"}` 核对精确 Solution/System Manager。树路径用 `^` 分隔，以下 `<PLC_ROOT>` 均为待替换示例。
 
 ## 工具面
@@ -101,3 +121,13 @@ PLC 根为 `TIPC^NexPlcLibraries^NexPlcLibraries项目`。plc_pou.tree 传外层
 首次构建前查看 project_save_preview 的 initialBuildWarning。缺少 TMC 引用时，构建后的 SaveAll 可能同时改变任务上下文、优先级和周期。遇到 blocked 停止并保留现场。严禁对这类变化做通用放行。
 
 真实 XAE 已验证函数、FB、接口、方法、属性、目录的创建及直接引用读取。访问器创建和导出仍待真实验收。完整验收还需重载读回、GUID 和引用复核、编译诊断及最终安全保存。类型参数参考 [Beckhoff CreateChild](https://infosys.beckhoff.com/content/1033/tc3_automationinterface/21842468363.html)。
+
+## 创建独立空库
+
+仅限固定 NexPlcLibraries checkout 的 Dev 配置。专用 v2 清单只列一个目标，actions 精确为 `["read","create"]`。写根为 `TIPC^NexPlc_Core` 等精确路径，不授予 POU、引用、构建或导出权限。旧 write 权限不包含 create。模板固定为 [Empty PLC Template](https://infosys.beckhoff.com/content/1033/tc3_automationinterface/242730891.html)，本机版本及模板效果必须单独验证。绝不回退 Standard。
+
+1. 保留 NexPlcLibraries 原根，按 Core、Components、Process、Simulation 顺序每次创建一个。先核对 Git、Solution、Manager、专用会话及无未结写入。目标目录必须不存在，已有根须与磁盘及预期前序集合一致。
+2. `project_create_library` 传 `{"rootId":"NexPlc_Core","action":"preview","expectedHash":"absent"}`。检查 existingRoots、tree、expectedFiles、template。预检摘要绑定会话、授权与工程快照。
+3. 同会话将 action 改为 create，增加原样返回的 previewHash。单次 CreateChild 前持久化 Journal。结果 pending 时按同一 rootId 调用 project_changes、project_save_preview、project_save、project_save_audit。创建不自动保存。未知结果禁止重试。
+4. 仅接受目标目录同名 plcproj 和 NexPlcLibraries.tsproj 新增的一项 PLC 登记。验证新 GUID、名称、路径、无 Compile 或应用任务，原根和其余工程保持。具体模板引用须另核有效解析。拒绝或身份不符保留审计和现场，禁止以再次保存覆盖证据。
+5. 审核差异，按正常生命周期关闭自有会话，建立干净基线，按后续阶段重新绑定权限。该接口不配置全部库属性，也不安装库。

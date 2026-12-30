@@ -17,7 +17,7 @@ namespace Te1000Daemon
             string workflow = Environment.GetEnvironmentVariable("TE1000_GIT_WORKFLOW");
             string root = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(OfflinePolicy.SolutionPath)));
             if (OfflinePolicy.LibraryLayout && (!SingleCheckout || OfflinePolicy.ProjectName != "NexPlcLibraries" ||
-                OfflinePolicy.PlcRoot != "TIPC^NexPlcLibraries^NexPlcLibraries项目"))
+                (!EngineeringRoot.Valid && OfflinePolicy.PlcRoot != "TIPC^NexPlcLibraries^NexPlcLibraries项目")))
                 throw new BridgeException("Library Dev requires a pinned library checkout and PLC root.");
             if ((!string.IsNullOrEmpty(workflow) && !SingleCheckout) || (Directory.Exists(Path.Combine(root, ".git")) && !SingleCheckout))
                 throw new BridgeException("Primary checkout writes require explicit single-checkout branch authorization.");

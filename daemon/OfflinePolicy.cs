@@ -35,7 +35,7 @@ namespace Te1000Daemon
             "xae_solution_build", "twincat_lookup_tree_item", "twincat_list_children",
             "plc_pou_tree", "plc_pou_get_decl", "plc_pou_get_impl", "plc_pou_create",
             "plc_pou_set_decl", "plc_pou_set_impl",
-            "project_changes", "project_save_preview", "project_save_audit", "project_save", "plc_library_list_references", "plc_project_save_as_library"
+            "project_create_library", "project_changes", "project_save_preview", "project_save_audit", "project_save", "plc_library_list_references", "plc_project_save_as_library"
         };
 
         public static bool SamePath(string a, string b)
@@ -78,6 +78,31 @@ namespace Te1000Daemon
                 throw new BridgeException("Folder Methods require an exact startup-authorized object path.");
         }
 
+        internal static EngineeringRoot Select(string action, Json.JObj p)
+        {
+            if (!EngineeringRoot.Enabled)
+            {
+                if (action == "project_create_library") throw new BridgeException("Creation requires a manifest.");
+                if (p.Has("rootId")) throw new BridgeException("Root selection unsupported by this profile.");
+                return null;
+            }
+            if (!EngineeringRoot.Valid) throw new BridgeException("Invalid root manifest.");
+            if (action == "xae_save_all" || (action == "xae_open_solution" && p.Bool("closeExisting")))
+                throw new BridgeException("Use root-scoped preview and audited save.");
+            if (action == "xae_status" || action == "xae_open_solution" || action == "xae_get_error_list") return null;
+            if (action.StartsWith("project_", StringComparison.Ordinal))
+            {
+                var target = EngineeringRoot.Require(p["rootId"] as string, "read");
+                if (target.CreationOnly) return target;
+                if (action == "project_create_library") throw new BridgeException("Explicit create right required.");
+            }
+            string right = action == "xae_solution_build" ? "build" :
+                action == "plc_project_save_as_library" ? "export" :
+                action.StartsWith("project_", StringComparison.Ordinal) || action == "plc_pou_create" ||
+                action == "plc_pou_set_decl" || action == "plc_pou_set_impl" ? "write" : "read";
+            return EngineeringRoot.Require(p["rootId"] as string, right);
+        }
+
         public static void Validate(string action, Json.JObj p)
         {
             if (!Actions.Contains(action)) throw new BridgeException("Disabled by offline policy: " + action);
@@ -89,6 +114,37 @@ namespace Te1000Daemon
             if (p.Truthy("progId") && p.Str("progId") != ProgId) throw new BridgeException("COM ProgID is fixed at daemon startup.");
             if (p.Truthy("expectedSolutionPath") && !SamePath(p.Str("expectedSolutionPath"), SolutionPath))
                 throw new BridgeException("MCP front and daemon are pinned to different solutions; use separate pipe names.");
+            var selected = Select(action, p);
+            string tree = selected == null ? PlcRoot : selected.Tree;
+            if (selected != null)
+            {
+                if (action.StartsWith("project_", StringComparison.Ordinal)) AssertWritableSolution();
+                if (selected.CreationOnly && (!LibraryLayout || !GitCheckout.SingleCheckout ||
+                    WriteRoots.Length != 1 || WriteRoots[0] != "TIPC^" + selected.Id))
+                    throw new BridgeException("Exact startup project authorization required.");
+                if (action == "project_create_library")
+                {
+                    foreach (var field in p.Keys)
+                        if (Array.IndexOf(new[] { "rootId", "action", "expectedHash", "previewHash", "expectedSolutionPath", "progId" }, field) < 0)
+                            throw new BridgeException("Unexpected create argument.");
+                    bool preview = p["action"] as string == "preview";
+                    if (p.Has("progId") && p["progId"] as string != ProgId)
+                        throw new BridgeException("Invalid creation ProgID.");
+                    if (p["expectedHash"] as string != "absent" || (preview ? p.Has("previewHash") :
+                        p["action"] as string != "create" || !Regex.IsMatch(p["previewHash"] as string ?? "", @"^[a-f0-9]{64}\z")))
+                        throw new BridgeException("Expected absent root and matching create preview.");
+                }
+                if (p.Has("save") || p.Has("configuration") || p.Has("platform") || p.Has("referencesPath") || p.Has("treePath") || p.Has("file") || p.Has("install"))
+                    throw new BridgeException("Root-scoped requests cannot override the target.");
+                if ((action.StartsWith("twincat_", StringComparison.Ordinal) || action.StartsWith("plc_pou_get_", StringComparison.Ordinal)) &&
+                    string.IsNullOrEmpty(p["path"] as string)) throw new BridgeException("Root-scoped path required.");
+                if (action == "plc_pou_tree")
+                {
+                    if (p.Has("plcPath") && p["plcPath"] as string != "TIPC^" + selected.Id)
+                        throw new BridgeException("Invalid PLC root path.");
+                    p["plcPath"] = "TIPC^" + selected.Id;
+                }
+            }
             if (action == "xae_open_solution")
             {
                 if (!SamePath(p.Str("solutionPath"), SolutionPath)) throw new BridgeException("Requested solution does not match pinned solution.");
@@ -98,7 +154,7 @@ namespace Te1000Daemon
             if (action == "plc_project_save_as_library")
             {
                 AssertWritableSolution();
-                if (!LibraryLayout || p.Has("file") || p.Has("install") || p.Has("treePath"))
+                if ((!LibraryLayout && selected == null) || p.Has("file") || p.Has("install") || p.Has("treePath"))
                     throw new BridgeException("Only isolated non-installing library exports are allowed.");
             }
             bool write = action == "plc_pou_create" || action == "plc_pou_set_decl" || action == "plc_pou_set_impl";
@@ -123,7 +179,13 @@ namespace Te1000Daemon
                     path = p.Str("parent") + "^" + p.Str("name");
                 }
                 if (p.Has("implXml") && p["implXml"] != null) throw new BridgeException("XML implementation writes are disabled; use ST text.");
-                AssertWritePath(path ?? "");
+                if (selected == null) AssertWritePath(path ?? "");
+                else
+                {
+                    if (!LibraryLayout || Array.IndexOf(WriteRoots, path) < 0 ||
+                        !Regex.IsMatch(path ?? "", "^" + Regex.Escape(tree) + @"\^(POUs|DUTs|GVLs)(\^[A-Za-z_][A-Za-z_0-9]*)+\z"))
+                        throw new BridgeException("Exact library object authorization required.");
+                }
             }
             if (action == "xae_solution_build" && (p.Str("action") != "build" || !p.Bool("waitForFinish", true)))
                 throw new BridgeException("Only synchronous offline PLC build is enabled.");
@@ -131,7 +193,14 @@ namespace Te1000Daemon
             {
                 string path = p.Str(key);
                 if (string.IsNullOrEmpty(path)) continue;
-                if (path != "TIPC" && path != "TIPC^" + PlcDirectory && !Under(path, PlcRoot))
+                if (selected != null)
+                {
+                    if (key == "plcPath" ? path != "TIPC^" + selected.Id : !Under(path, tree))
+                        throw new BridgeException("Path outside selected root.");
+                    if (path.Contains("/") || path.Contains("\\") || path.Contains("^^") || path.EndsWith("^"))
+                        throw new BridgeException("Invalid root-relative tree path.");
+                }
+                else if (path != "TIPC" && path != "TIPC^" + PlcDirectory && !Under(path, PlcRoot))
                     throw new BridgeException("Path is outside the configured PLC project: " + path);
                 if (path.Split('^').Length > 64 || path.Contains("_Libraries") || path.Contains(".."))
                     throw new BridgeException("Unsupported PLC path: " + path);

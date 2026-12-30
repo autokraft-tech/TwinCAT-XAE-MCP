@@ -14,6 +14,9 @@ namespace Te1000Daemon
         public readonly EditWatcher Edits;
         public readonly string ProgId;
         public readonly string Mode;
+        public readonly EngineeringRoot Root;
+        public string PlcTree { get { return Root == null ? OfflinePolicy.PlcRoot : Root.Tree; } }
+        public string DirectoryName { get { return Root == null ? OfflinePolicy.PlcDirectory : Root.Id; } }
 
         public ActionContext(string action, Json.JObj payload, ComSession session, TreeCache cache, EditWatcher edits)
         {
@@ -24,6 +27,7 @@ namespace Te1000Daemon
             Edits = edits;
             ProgId = Payload.Truthy("progId") ? Payload.Str("progId") : "TcXaeShell.DTE.17.0";
             Mode = OfflinePolicy.SessionMode;
+            Root = OfflinePolicy.Select(action, Payload);
         }
 
         public dynamic Dte(bool visible = true) { return Session.GetDte(ProgId, Mode, visible); }

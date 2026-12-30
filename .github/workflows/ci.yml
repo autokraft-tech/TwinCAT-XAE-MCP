@@ -7,6 +7,21 @@ on:
     branches: [main]
 
 jobs:
+  offline-recovery:
+    name: Isolated Windows recovery and save audit
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise recovery with no XAE or daemon running
+        shell: powershell
+        run: ./tests/dev-recovery.test.ps1
+      - name: Exercise save audit and empty library creation
+        shell: powershell
+        run: ./daemon/test-save-audit.ps1
   check:
     name: Syntax check
     runs-on: ubuntu-latest

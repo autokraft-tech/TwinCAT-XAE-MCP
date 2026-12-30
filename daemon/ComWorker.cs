@@ -111,11 +111,29 @@ namespace Te1000Daemon
                     res.Error = ex.Message;
                     res.Kind = ErrorKind.ComError;
                 }
+                Interlocked.Decrement(ref _outstanding);
                 item.Result = res;
                 item.Done.Set();
             }
             }
             finally { _session.Dispose(); }
+        }
+
+        private int _outstanding;
+
+        // Never queue a probe behind a mutation or replace a worker on a read timeout.
+        internal Json.JObj Inspect(Func<Json.JObj> read)
+        {
+            var busy = new Json.JObj().Set("status", "BUSY");
+            var item = new WorkItem { Job = read };
+            lock (_lifecycleGate)
+            {
+                if (_disposed || _faulted || _outstanding != 0) return busy;
+                Interlocked.Increment(ref _outstanding);
+                _queue.Add(item);
+            }
+            if (!item.Done.Wait(2000)) return busy;
+            return item.Result.Ok ? item.Result.Data : new Json.JObj().Set("status", "STALE_SESSION");
         }
 
         // Enqueue a job and wait for it on the STA thread, honoring a hard
@@ -131,6 +149,7 @@ namespace Te1000Daemon
             {
                 if (_faulted) return new WorkResult { Ok = false, Error = "COM worker is stopped; restart daemon after resolving XAE state." };
                 item = new WorkItem { Job = job };
+                Interlocked.Increment(ref _outstanding);
                 _queue.Add(item);
             }
 
@@ -179,6 +198,7 @@ namespace Te1000Daemon
             lock (_lifecycleGate)
             {
                 _faulted = true;
+                _session.MarkIndeterminate();
                 _queue.CompleteAdding();
                 WorkItem pending;
                 while (_queue.TryTake(out pending))

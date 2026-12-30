@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory=$true)][string[]]$WriteRoots,
     [int[]]$WriteTypes = @(604),
     [switch]$Library,
-    [string]$AuthorizedBranch
+    [string]$AuthorizedBranch,
+    [string]$RootManifest
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'write-root-validation.ps1')
@@ -32,7 +33,7 @@ if ($Library) {
     if (-not $singleCheckout) { throw 'Library Dev requires the fixed checkout.' }
     $projectName = 'NexPlcLibraries'
     $solution = Join-Path $Worktree 'NexPlcLibraries.sln'
-    if (-not (Test-Path -LiteralPath (Join-Path $Worktree 'NexPlcLibraries\NexPlcLibraries.plcproj') -PathType Leaf)) { throw 'Library PLC project missing.' }
+    if (-not $RootManifest -and -not (Test-Path -LiteralPath (Join-Path $Worktree 'NexPlcLibraries\NexPlcLibraries.plcproj') -PathType Leaf)) { throw 'Library PLC project missing.' }
 }
 if (-not (Test-Path -LiteralPath $solution)) { throw 'Expected NexPlc solution missing.' }
 $gitState = & git -C $Worktree status --porcelain=v1 --untracked-files=all
@@ -41,8 +42,16 @@ if ($TaskName -notmatch '^NexPlcXae-Dev-[A-Za-z0-9_-]+$' -or $Pipe -notmatch '^n
 # Unicode is expressed as codepoints so Windows PowerShell 5 can read this script without a BOM.
 $plcRoot = 'TIPC^MainPLC^MainPLC' + [char]0x9879 + [char]0x76EE
 if ($Library) { $plcRoot = 'TIPC^NexPlcLibraries^NexPlcLibraries' + [char]0x9879 + [char]0x76EE }
+if ($RootManifest) {
+    if (-not $Library -or -not $singleCheckout) { throw 'Manifest requires pinned library checkout.' }
+    $null = Get-XaeManifestPolicy $RootManifest $solution
+    foreach ($entry in (ConvertFrom-Json -InputObject $RootManifest).roots) {
+        if ($entry.actions -ccontains 'create' -and ($WriteRoots.Count -ne 1 -or
+            (Test-Path -LiteralPath (Join-Path $Worktree $entry.rootId)))) { throw 'Expected one absent PLC root.' }
+    }
+}
 foreach ($root in $WriteRoots) {
-    Assert-XaeWriteRoot $root $plcRoot $solution
+    Assert-XaeWriteRoot $root $plcRoot $solution $RootManifest
 }
 if (-not $WriteRoots.Count -or -not $WriteTypes.Count) { throw 'Explicit startup object and type scope required.' }
 $allowed = @(604,609,606,605,615)
@@ -63,6 +72,7 @@ $profileData = [ordered]@{
         TE1000_DAEMON_LOG=([IO.Path]::ChangeExtension($Profile, '.daemon.log'))
     }
 }
+if ($RootManifest) { $profileData.env.TE1000_ROOT_MANIFEST = $RootManifest }
 $parent = Split-Path -Parent $Profile
 if ($singleCheckout) {
     $profileData.env.TE1000_GIT_WORKFLOW = 'single-checkout'

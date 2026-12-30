@@ -31,8 +31,10 @@ namespace Te1000Daemon
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
 
         public int XaePid { get { return _xaePid; } }
+        private volatile bool _indeterminate;
+        internal void MarkIndeterminate() { _indeterminate = true; }
         private ProjectSaveAudit _saveAudit;
-        internal ProjectSaveAudit SaveAudit { get { return _saveAudit ?? (_saveAudit = new ProjectSaveAudit(OfflinePolicy.SolutionPath)); } }
+        internal ProjectSaveAudit SaveAudit { get { return _saveAudit ?? (_saveAudit = new ProjectSaveAudit(OfflinePolicy.SolutionPath) { Indeterminate = () => _indeterminate }); } }
         internal void BeforeObjectWrite(string path, bool create, int type = 604, string methodOwner = null)
         {
             GitCheckout.AssertPinned();
@@ -55,10 +57,22 @@ namespace Te1000Daemon
             foreach (dynamic project in _dte.Solution.Projects)
                 if (!Path.GetFullPath((string)project.FullName).StartsWith(root, StringComparison.OrdinalIgnoreCase))
                     throw new BridgeException("SaveAll scope contains a project outside the pinned solution directory.");
-            foreach (dynamic document in _dte.Documents)
-                if (!(bool)document.Saved)
-                    throw new BridgeException("Unsaved editor document detected; SaveAll could overwrite user edits. Save refused.");
-            return SaveAudit.Save(delegate { GitCheckout.AssertPinned(); _dte.ExecuteCommand("File.SaveAll"); GitCheckout.AssertPinned(); });
+            if (!SaveAudit.CreatingLibrary) AssertSaved();
+            else
+            {
+                foreach (dynamic document in _dte.Documents)
+                    if (!(bool)document.Saved) throw new BridgeException("Unsaved editor during library creation.");
+                foreach (dynamic project in _dte.Solution.Projects)
+                    if (!OfflinePolicy.SamePath((string)project.FullName, Path.Combine(root, "NexPlcLibraries.tsproj")))
+                        throw new BridgeException("Unexpected project in creation save scope.");
+            }
+            return SaveAudit.Save(delegate
+            {
+                GitCheckout.AssertPinned();
+                _dte.ExecuteCommand("File.SaveAll");
+                GitCheckout.AssertPinned();
+                if (SaveAudit.CreatingLibrary) AssertSaved();
+            });
         }
         internal void AssertRecoveredSaved()
         {
@@ -96,6 +110,189 @@ namespace Te1000Daemon
             foreach (dynamic document in _dte.Documents)
                 if (!(bool)document.Saved) throw new BridgeException("Owned document has unsaved changes; refusing shutdown.");
         }
+        private string _sessionRef;
+        private string _observedIdentity;
+        private object _managerProject;
+
+        private string CachedManagerName()
+        {
+            if (_managerProject == null) return (string)_sysManager.Name;
+            dynamic project = _managerProject;
+            if (!OfflinePolicy.SamePath((string)project.FullName, Path.Combine(
+                Path.GetDirectoryName(OfflinePolicy.SolutionPath), OfflinePolicy.ProjectName + ".tsproj")) ||
+                !Object.ReferenceEquals((object)project.Object, (object)_sysManager)) return null;
+            return (string)project.Name;
+        }
+
+        internal string AuditSession()
+        {
+            string identity = CachedIdentity();
+            if (identity == null) throw new BridgeException("Stale engineering session.");
+            return identity;
+        }
+
+        internal void AssertCreationManager(EngineeringRoot root)
+        {
+            if (!_owned || _managerProject == null || CachedManagerName() != root.Manager ||
+                root.Manager != OfflinePolicy.ProjectName)
+                throw new BridgeException("Creation requires the exact owned manager.");
+        }
+
+        internal void AssertRoot(EngineeringRoot root)
+        {
+            if (CachedManagerName() != root.Manager || root.Manager != OfflinePolicy.ProjectName)
+                throw new BridgeException("Root manager identity mismatch.");
+            if (!root.CreationOnly) root.ProjectPath(OfflinePolicy.SolutionPath);
+            var project = PlcProjectHelper.Resolve((object)_sysManager, "TIPC^" + root.Id);
+            if (project.PlcName != root.Id || project.ProjectPath != root.Tree ||
+                ((TCatSysManagerLib.ITcSmTreeItem)project.NestedProject).PathName != root.Tree)
+                throw new BridgeException("PLC project identity mismatch.");
+        }
+
+        private string CachedIdentity()
+        {
+            if (!ProcessAlive() || !(bool)_dte.Solution.IsOpen ||
+                !OfflinePolicy.SamePath((string)_dte.Solution.FullName, OfflinePolicy.SolutionPath)) return null;
+            string manager = CachedManagerName();
+            foreach (var root in EngineeringRoot.All) if (root.Manager != manager) return null;
+            string branch = Environment.GetEnvironmentVariable("TE1000_GIT_BRANCH");
+            string head = Environment.GetEnvironmentVariable("TE1000_GIT_HEAD");
+            // Do not launch git from a cached read. A missing loose ref is unverified.
+            if (GitCheckout.SingleCheckout)
+            {
+                string checkout = Environment.GetEnvironmentVariable("TE1000_GIT_CHECKOUT");
+                string git = Path.Combine(checkout, ".git");
+                string reference = "refs/heads/" + branch;
+                if (string.IsNullOrEmpty(branch) || branch.Contains("..") ||
+                    File.ReadAllText(Path.Combine(git, "HEAD")).Trim() != "ref: " + reference ||
+                    File.ReadAllText(Path.Combine(git, reference)).Trim() != head) return null;
+            }
+            return string.Join("|", _xaePid, _xaeStartTicks, _openCount, manager, branch, head, LifecycleIdentity.PolicyHash);
+        }
+
+        internal static string CompanyEdge(string owner, string target)
+        {
+            if (target == null || !target.StartsWith("NexPlc_", StringComparison.OrdinalIgnoreCase)) return "unknown";
+            if (owner == target) return "cycle";
+            if (owner == "NexPlc_Components" && target == "NexPlc_Core" ||
+                (owner == "NexPlc_Process" || owner == "NexPlc_Simulation") &&
+                (target == "NexPlc_Core" || target == "NexPlc_Components")) return "allowed";
+            if (owner == "NexPlc_Simulation" && target == "NexPlc_Process") return "requiresReview";
+            return "outOfScope";
+        }
+
+        private static Json.JObj Observation(object value, string source, string time)
+        {
+            return new Json.JObj().Set("value", value).Set("source", source).Set("observedAt", time)
+                .Set("reason", value == null ? "No authoritative cached value" : null);
+        }
+
+        private void VersionEvidence(Json.JObj fields, string time)
+        {
+            object manager = _sysManager;
+            var flag = Evidence.Read(time, "ITcSysManager12.TcVersionFixed", delegate {
+                return ((TCatSysManagerLib.ITcSysManager12)manager).TcVersionFixed;
+            });
+            var pin = Evidence.Read(time, "ITcSysManager14.PinnedTcVersion", delegate {
+                return ((TCatSysManagerLib.ITcSysManager14)manager).PinnedTcVersion;
+            });
+            if (object.Equals(flag["value"], false))
+            {
+                if (pin["value"] != null) pin.Set("value", null).Set("reason", "CONFLICT");
+                else if (pin.Str("reason") == "EMPTY") pin["reason"] = "NOT_APPLICABLE";
+            }
+            fields.Set("versionFixed", flag).Set("pinnedVersion", pin);
+        }
+
+        private bool VerifyNestedProject(EngineeringRoot root)
+        {
+            string path = "TIPC^" + root.Id;
+            var parent = (TCatSysManagerLib.ITcSmTreeItem)(object)_sysManager.LookupTreeItem(path);
+            if (parent.PathName != path) return false;
+            var nested = ((TCatSysManagerLib.ITcProjectRoot)parent).NestedProject;
+            if (nested == null || nested.PathName != root.Tree) return false;
+            var node = (TCatSysManagerLib.ITcSmTreeItem)(object)_sysManager.LookupTreeItem(root.Tree);
+            return node.PathName == root.Tree;
+        }
+
+        // This path must not call GetDte, GetSysManager, or the lazy SaveAudit accessor.
+        internal Json.JObj InspectCached(Json.JObj query, bool inspect)
+        {
+            var stale = new Json.JObj().Set("status", "STALE_SESSION");
+            if (!EngineeringRoot.Valid) return new Json.JObj().Set("status", "UNSUPPORTED");
+            if (query.Has("expectedSolutionPath") && !OfflinePolicy.SamePath(query.Str("expectedSolutionPath"), OfflinePolicy.SolutionPath))
+                return new Json.JObj().Set("status", "MISMATCH");
+            if ((object)_dte == null || (object)_sysManager == null)
+            {
+                _sessionRef = null;
+                return inspect ? stale : new Json.JObj().Set("status", "NO_SESSION");
+            }
+            try
+            {
+                string before = CachedIdentity();
+                if (before == null || (inspect && (before != _observedIdentity || _sessionRef == null ||
+                    query.Str("sessionRef") != _sessionRef))) { _sessionRef = null; return stale; }
+                string time = DateTime.UtcNow.ToString("o");
+                var result = new Json.JObj().Set("observedAt", time);
+                if (!inspect)
+                {
+                    if (_sessionRef == null || _observedIdentity != before)
+                        _sessionRef = Guid.NewGuid().ToString("N");
+                    _observedIdentity = before;
+                    var ids = new Json.JArr();
+                    foreach (var root in EngineeringRoot.All) ids.Add(root.Id);
+                    result.Set("status", "READY").Set("sessionRef", _sessionRef).Set("generation", _openCount)
+                        .Set("manager", CachedManagerName()).Set("solution", OfflinePolicy.SolutionPath)
+                        .Set("mode", OfflinePolicy.SamePath(OfflinePolicy.SolutionPath, OfflinePolicy.WriteSolutionPath) ? "Dev" : "readOnly")
+                        .Set("roots", ids);
+                }
+                else
+                {
+                    var root = EngineeringRoot.Require(query["rootId"] as string, "read");
+                    result.Set("rootId", root.Id).Set("status", "PARTIAL");
+                    var fields = new Json.JObj();
+                    var block = new Json.JObj().Set("schemaVersion", 1).Set("section", query.Str("section")).Set("fields", fields);
+                    result["evidenceB2"] = block;
+                    switch (query.Str("section"))
+                    {
+                        case "environment":
+                            result["host"] = Evidence.Read(time, "DTE.Version", () => (string)_dte.Version);
+                            foreach (string name in new[] { "xaeBuild", "projectCompiler", "buildCompiler", "runtimeTarget" })
+                                result[name] = fields[name] = Evidence.Unknown(time);
+                            result["targetPlatform"] = Evidence.Read(time, "System Manager.ActiveTargetPlatform",
+                                () => (string)_sysManager.ConfigurationManager.ActiveTargetPlatform);
+                            VersionEvidence(fields, time);
+                            break;
+                        case "projects":
+                            if (!VerifyNestedProject(root)) { _sessionRef = null; return stale; }
+                            fields["projectGuid"] = Evidence.Unknown(time);
+                            result["projects"] = new Json.JArr { Observation(root.Tree, "System Manager.PathName", time) };
+                            result["reason"] = "Project GUID and compiler identity unverified";
+                            break;
+                        case "references":
+                        case "dependencies":
+                            result.Set("complete", false).Set("transitiveEdges", null).Set("cyclesVerified", false)
+                                .Set("references", null).Set("reason", "Direct references only; transitive edges and compiler graph unverified");
+                            block["rows"] = null;
+                            try
+                            {
+                                string path = root.Tree + "^References";
+                                dynamic refs = _sysManager.LookupTreeItem(path);
+                                if ((string)refs.PathName != path) { _sessionRef = null; return stale; }
+                                PlcLibraryHelper.InspectReferences((object)refs, root.Id, time, result, block);
+                            }
+                            catch (Exception) { result["reason"] = "Reference collection unavailable"; }
+                            break;
+                        default: return new Json.JObj().Set("status", "UNSUPPORTED");
+                    }
+                }
+                if (before == CachedIdentity()) return result;
+            }
+            catch (Exception) { /* Fail closed without exposing COM or local identity details. */ }
+            _sessionRef = null;
+            return stale;
+        }
+
         public Json.JObj Info()
         {
             var info = new Json.JObj();
@@ -483,7 +680,7 @@ namespace Te1000Daemon
                             try
                             {
                                 var probe = projectObject.GetTargetNetId();
-                                if (probe != null) { _sysManager = projectObject; return _sysManager; }
+                                if (probe != null) { _managerProject = project; _sysManager = projectObject; return _sysManager; }
                             }
                             catch { }
                         }
@@ -522,6 +719,8 @@ namespace Te1000Daemon
             // are torn down rather than leaked until GC.
             object sm = (object)_sysManager;
             object dte = (object)_dte;
+            _managerProject = null; _sessionRef = null; _observedIdentity = null;
+            if (_saveAudit != null) _saveAudit.InvalidatePreview();
             _sysManager = null; _dte = null;
             SafeRelease(sm);
             // Only release the DTE if WE own it (created via 'create'); an 'active'

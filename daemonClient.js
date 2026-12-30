@@ -112,7 +112,13 @@ function connectOnce() {
   });
 }
 
-async function ensureConnected() {
+async function ensureConnected(existingOnly = false) {
+  if (existingOnly) {
+    if (sock && !sock.destroyed) return sock;
+    if (connecting) throw new Error("Connection busy");
+    connecting = connectOnce().then(s => { attachSocket(s); return s; });
+    try { return await connecting; } finally { connecting = null; }
+  }
   if (sock) return sock;
   if (connecting) return connecting;
   connecting = (async () => {
@@ -151,8 +157,8 @@ async function ensureConnected() {
 function sendOnce(action, payload, expectedSocket) {
   return new Promise(async (resolve, reject) => {
     let s;
-    try { s = await ensureConnected(); } catch (e) { return reject(e); }
-    if (expectedSocket && s !== expectedSocket)
+    try { s = expectedSocket ? sock : await ensureConnected(); } catch (e) { return reject(e); }
+    if (expectedSocket && (s !== expectedSocket || s.destroyed || s.readableEnded))
       return reject(new Error("Managed connection changed after identity validation. No engineering action sent; inspect and reconnect explicitly."));
     const id = String(nextId++);
 
@@ -217,19 +223,96 @@ function toError(action, resp) {
 // bridge's `data`), rejects with a mapped Error. The next explicit request can
 // reconnect after a dropped pipe; an in-flight request is never replayed.
 
+function parseManifest(raw) {
+  const unsupported = () => { throw new Error("UNSUPPORTED"); };
+  let profile;
+  try { profile = JSON.parse(raw); } catch { unsupported(); }
+  if (profile?.version !== 2 || Object.keys(profile).length !== 2 || !Array.isArray(profile.roots) ||
+      !profile.roots.length || profile.roots.length > 4) unsupported();
+  const roots = new Map();
+  for (const r of profile.roots) {
+    if (!r || Object.keys(r).length !== 7 ||
+        !["rootId", "manager", "tree", "configuration", "platform", "project"].every(k =>
+          typeof r[k] === "string" && !/[\r\n|]/.test(r[k])) ||
+        !/^(NexPlc_(Core|Components|Process|Simulation)|MainPLC)$/.test(r.rootId) ||
+        roots.has(r.rootId) || r.manager !== profile.roots[0].manager || !/^[A-Za-z_]\w*$/.test(r.manager) ||
+        r.project !== r.rootId + "/" + r.rootId + ".plcproj" ||
+        !r.tree.startsWith("TIPC^" + r.rootId + "^") || !/^TIPC\^\w+\^[\p{L}\p{N}_-]+$/u.test(r.tree) ||
+        ![r.configuration, r.platform].every(v => /^[A-Za-z0-9_(). -]+$/.test(v)) ||
+        !Array.isArray(r.actions) || !r.actions.includes("read") ||
+        !r.actions.every(a => ["read", "write", "export", "build", "create"].includes(a)) ||
+        new Set(r.actions).size !== r.actions.length ||
+        (r.rootId === "MainPLC" && (r.actions.length !== 1 || profile.roots.length !== 1))) unsupported();
+    if (r.actions.includes("create") && (profile.roots.length !== 1 ||
+        r.manager !== "NexPlcLibraries" || r.actions.length !== 2)) unsupported();
+    roots.set(r.rootId, r);
+  }
+  return roots;
+}
+
+const manifest = process.env.TE1000_ROOT_MANIFEST && parseManifest(process.env.TE1000_ROOT_MANIFEST);
+
+function policyHash() {
+  const keys = ["TE1000_MCP_SOLUTION_PATH", "TE1000_WRITE_SOLUTION_PATH", "TE1000_WRITE_ROOTS", "TE1000_PLC_WRITE_TYPES", "TE1000_SESSION_MODE", "TE1000_PROGID", "TE1000_XAE_VERSION", "TE1000_PROJECT_NAME", "TE1000_PLC_ROOT"];
+  if (process.env.TE1000_GIT_WORKFLOW) keys.push("TE1000_GIT_WORKFLOW", "TE1000_GIT_CHECKOUT", "TE1000_GIT_BRANCH", "TE1000_GIT_HEAD");
+  let input = keys.map(key => key + "=" + (process.env[key] || "") + "\n").join("");
+  if (manifest) {
+    const rows = [...manifest.values()].map(r => [r.rootId, r.manager, r.tree, r.project, r.configuration,
+      r.platform, [...r.actions].sort().join(",")].join("|")).sort();
+    input += "TE1000_ROOT_MANIFEST=2\n" + rows.join("\n") + "\n";
+  }
+  return require("node:crypto").createHash("sha256").update(input).digest("hex");
+}
+
 async function runViaDaemon(action, payload = {}) {
+  const probe = action === "xae_probe" || action === "xae_inspect";
+  const multi = !!manifest;
+  if (multi && !["daemon_identity", "xae_probe", "xae_status", "xae_open_solution", "xae_get_error_list"].includes(action)) {
+    const root = manifest.get(payload.rootId);
+    const creating = root?.actions.includes("create") && action.startsWith("project_");
+    const right = creating || action === "project_create_library" ? "create" :
+      action === "xae_solution_build" ? "build" : action === "plc_project_save_as_library" ? "export" :
+      /^(project_|plc_pou_(create|set_))/.test(action) ? "write" : "read";
+    if (!root?.actions.includes(right) || [payload.path, payload.parent].some(p => p !== undefined &&
+        (typeof p !== "string" || (p !== root.tree && !p.startsWith(root.tree + "^")) || /[\\/]|[.][.]|\^\^/.test(p))) ||
+        (payload.plcPath !== undefined && payload.plcPath !== "TIPC^" + root.rootId)) {
+      if (probe) return { status: "MISMATCH" };
+      throw new Error("Unauthorized root or path.");
+    }
+  }
   let validatedSocket;
-  if (process.env.TE1000_DAEMON_AUTOSTART === "0" && action !== "daemon_identity") {
-    validatedSocket = await ensureConnected();
-    const identity = await sendOnce("daemon_identity", {}, validatedSocket);
-    const keys = ["TE1000_MCP_SOLUTION_PATH", "TE1000_WRITE_SOLUTION_PATH", "TE1000_WRITE_ROOTS", "TE1000_PLC_WRITE_TYPES", "TE1000_SESSION_MODE", "TE1000_PROGID", "TE1000_XAE_VERSION", "TE1000_PROJECT_NAME", "TE1000_PLC_ROOT"];
-    if (process.env.TE1000_GIT_WORKFLOW) keys.push("TE1000_GIT_WORKFLOW", "TE1000_GIT_CHECKOUT", "TE1000_GIT_BRANCH", "TE1000_GIT_HEAD");
-    const policyHash = require("node:crypto").createHash("sha256").update(keys.map(key => key + "=" + (process.env[key] || "") + "\n").join("")).digest("hex");
-    const info = identity.result || {};
-    if (!identity.ok || info.policyHash !== policyHash || info.pipe !== PIPE_NAME ||
-        String(info.sessionId) !== process.env.TE1000_OWNER_SESSION_ID || info.userSid !== process.env.TE1000_OWNER_SID ||
-        path.resolve(info.executable || "").toLowerCase() !== path.resolve(EXE_PATH).toLowerCase())
-      throw new Error("Managed daemon identity/startup policy mismatch. No engineering action sent.");
+  if ((multi || probe || process.env.TE1000_DAEMON_AUTOSTART === "0") && action !== "daemon_identity") {
+    try {
+      validatedSocket = await ensureConnected(multi || probe);
+      const identity = await sendOnce("daemon_identity", {}, validatedSocket);
+      const info = identity.result || {};
+      if ((multi || probe) && info.protocol !== 2) {
+        if (probe) return { status: "UNSUPPORTED" };
+        throw new Error("UNSUPPORTED");
+      }
+      if (!identity.ok || info.policyHash !== policyHash() || info.pipe !== PIPE_NAME ||
+          String(info.sessionId) !== process.env.TE1000_OWNER_SESSION_ID || info.userSid !== process.env.TE1000_OWNER_SID ||
+          path.resolve(info.executable || "").toLowerCase() !== path.resolve(EXE_PATH).toLowerCase()) {
+        if (probe) return { status: "MISMATCH" };
+        throw new Error("Managed daemon identity/startup policy mismatch. No engineering action sent.");
+      }
+      if (multi || probe) {
+        if (!Number.isInteger(info.daemonPid) || info.daemonPid <= 0 || !info.daemonStartTicks ||
+            !info.solution || !process.env.TE1000_MCP_SOLUTION_PATH ||
+            path.resolve(info.solution).toLowerCase() !== path.resolve(process.env.TE1000_MCP_SOLUTION_PATH).toLowerCase()) {
+          if (probe) return { status: "STALE_SESSION" };
+          throw new Error("Missing or stale daemon generation or solution identity.");
+        }
+      }
+      if (probe) {
+        const answer = await sendOnce(action, payload, validatedSocket);
+        return answer.ok ? answer.result : { status: "STALE_SESSION" };
+      }
+    } catch (error) {
+      if (!probe) throw error;
+      if (error.daemonUnavailable) return { status: "BUSY" };
+      return { status: validatedSocket ? "STALE_SESSION" : "NO_DAEMON" };
+    }
   }
   // A dropped response does not prove the COM action was not executed. Never
   // replay a request; the next explicit call can reconnect to the same daemon.
