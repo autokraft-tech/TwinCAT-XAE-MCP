@@ -40,7 +40,7 @@ namespace Te1000Daemon
         // --- twincat_lookup_tree_item (L3973-3984) ---------------------------
         private static Json.JObj LookupTreeItem(ActionContext ctx)
         {
-            string treePath = ctx.Payload.Str("treePath");
+            string treePath = ctx.Payload.Str(ctx.Root == null ? "treePath" : "path");
             dynamic sm = ctx.SysManager();
             dynamic item = ctx.Cache.LookupItem(sm, treePath);
             return ComHelpers.ConvertTreeItem(item);
@@ -230,7 +230,7 @@ namespace Te1000Daemon
         // walk never descends past the requested node + its modules.
         private static Json.JObj ListChildren(ActionContext ctx)
         {
-            string treePath = ctx.Payload.Str("treePath");
+            string treePath = ctx.Payload.Str(ctx.Root == null ? "treePath" : "path");
             dynamic sm = ctx.SysManager();
             dynamic item = ctx.Cache.LookupItem(sm, treePath);
 

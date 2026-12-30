@@ -293,6 +293,11 @@ namespace Te1000Daemon
             return stale;
         }
 
+        internal Json.JObj LeaseInfo()
+        {
+            return new Json.JObj().Set("xaePid", _xaePid).Set("owned", _owned);
+        }
+
         public Json.JObj Info()
         {
             var info = new Json.JObj();
