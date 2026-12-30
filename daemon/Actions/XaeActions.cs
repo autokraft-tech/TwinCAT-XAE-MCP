@@ -178,6 +178,9 @@ namespace Te1000Daemon
             data["solution"] = solution;
             data["automationSettingsAvailable"] = automationAvailable;
             data["sysManagerAvailable"] = sysManagerAvailable;
+            // The lifecycle lease check needs these two fields even in manifest mode.
+            // Do not expose the private daemon identity returned by legacy Info().
+            if (EngineeringRoot.Enabled) data["session"] = ctx.Session.LeaseInfo();
             return data;
         }
 
