@@ -4,6 +4,31 @@ using TCatSysManagerLib;
 
 namespace Te1000Daemon
 {
+    // Optional fields are isolated. Identity failures are handled by the session,
+    // never converted into a partial but otherwise trusted response here.
+    internal static class Evidence
+    {
+        public static Json.JObj Unknown(string time, string reason = "NO_SOURCE")
+        {
+            return new Json.JObj().Set("value", null).Set("source", "unavailable")
+                .Set("observedAt", time).Set("reason", reason);
+        }
+
+        public static Json.JObj Read(string time, string source, Func<object> read)
+        {
+            var field = Unknown(time).Set("source", source);
+            try
+            {
+                object value = read();
+                if (value is string && string.IsNullOrWhiteSpace((string)value)) value = null;
+                return field.Set("value", value).Set("reason", value == null ? "EMPTY" : null);
+            }
+            catch (InvalidCastException) { field["reason"] = "UNSUPPORTED_INTERFACE"; }
+            catch (Exception) { field["reason"] = "READ_FAILED"; }
+            return field;
+        }
+    }
+
     // plc_library actions.
     //
     // The References-node tree path is TIPC^<plc>^<plc> Project^References. The PS
@@ -59,7 +84,7 @@ namespace Te1000Daemon
         private static Json.JObj ListReferences(ActionContext ctx)
         {
             dynamic sm = ctx.SysManager();
-            string path = OfflinePolicy.PlcRoot + "^References";
+            string path = ctx.PlcTree + "^References";
             object item = GetReferencesItem(sm, path);
 
             object[] rows = PlcLibraryHelper.ListReferences(item);
@@ -82,7 +107,7 @@ namespace Te1000Daemon
             data["referencesPath"] = path;
             data["count"] = refs.Count;
             data["references"] = refs;
-            if (OfflinePolicy.LibraryLayout) data["projectMetadata"] = ctx.Session.SaveAudit.LibraryMetadata();
+            if (OfflinePolicy.LibraryLayout && ctx.Root == null) data["projectMetadata"] = ctx.Session.SaveAudit.LibraryMetadata();
             return data;
         }
 
@@ -484,6 +509,68 @@ namespace Te1000Daemon
     internal static class PlcLibraryHelper
     {
         // --- readers ---------------------------------------------------------
+        private static Json.JObj LibraryValue(ITcPlcLibrary library)
+        {
+            if (library == null) return null;
+            string version = library.Version;
+            return new Json.JObj().Set("libraryName", library.LibraryName).Set("displayName", library.DisplayName)
+                .Set("distributor", library.Distributor).Set("version", version).Set("floating", version == "*");
+        }
+
+        // Build both projections from one enumeration. Publish neither on a broken collection.
+        internal static void InspectReferences(object item, string owner, string time, Json.JObj result, Json.JObj block)
+        {
+            var references = ((ITcPlcLibraryManager)item).References;
+            if (references == null) throw new BridgeException("Reference collection unavailable.");
+            var legacy = new Json.JArr();
+            var rows = new Json.JArr();
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ITcPlcLibRef entry in references)
+            {
+                string name = entry.Name;
+                var ph = entry as ITcPlcPlaceholderRef;
+                var lib = entry as ITcPlcLibrary;
+                var row = new Json.JObj().Set("index", rows.Count);
+                foreach (string key in new[] { "requestedVersion", "namespace", "repository" })
+                    row[key] = Evidence.Unknown(time);
+                foreach (string key in new[] { "placeholderName", "explicitLibrary", "defaultResolution", "effectiveResolution", "currentLibrary" })
+                    row[key] = Evidence.Unknown(time, "NOT_APPLICABLE");
+
+                string source = "direct", kind = "reference";
+                Json.JObj value = null;
+                if (ph != null)
+                {
+                    kind = "placeholder";
+                    row["placeholderName"] = Evidence.Read(time, "ITcPlcPlaceholderRef.PlaceholderName", () => ph.PlaceholderName);
+                    var effective = Evidence.Read(time, "ITcPlcPlaceholderRef.EffectiveResolution", () => LibraryValue(ph.EffectiveResolution));
+                    var current = Evidence.Read(time, "ITcPlcPlaceholderRef.CurrentLibrary", () => LibraryValue(ph.CurrentLibrary));
+                    row.Set("effectiveResolution", effective).Set("currentLibrary", current);
+                    row["defaultResolution"] = Evidence.Read(time, "ITcPlcPlaceholderRef2.DefaultResolution",
+                        () => LibraryValue(((ITcPlcPlaceholderRef2)ph).DefaultResolution));
+                    source = effective.Obj("value") == null ? "current" : "effective";
+                    value = effective.Obj("value") ?? current.Obj("value");
+                }
+                else if (lib != null)
+                {
+                    kind = "library";
+                    var direct = Evidence.Read(time, "ITcPlcLibrary", () => LibraryValue(lib));
+                    row["explicitLibrary"] = direct;
+                    value = direct.Obj("value");
+                }
+                rows.Add(row);
+                value = value ?? new Json.JObj();
+                string version = value.Str("version");
+                legacy.Add(new Json.JObj().Set("name", name).Set("kind", kind).Set("displayName", value["displayName"])
+                    .Set("company", value["distributor"]).Set("version", version).Set("source", source)
+                    .Set("nameConflict", name != null && !names.Add(name)).Set("edgeByName", ComSession.CompanyEdge(owner, name))
+                    .Set("unresolved", string.IsNullOrWhiteSpace(version) || version == "*")
+                    .Set("placeholder", ph == null ? null : name).Set("namespace", null).Set("requested", null)
+                    .Set("repository", null).Set("direct", true).Set("observedAt", time));
+            }
+            result["references"] = legacy;
+            block["rows"] = rows;
+        }
+
         public static object[] ListReferences(object refsItem)
         {
             ITcPlcLibraryManager mgr = (ITcPlcLibraryManager)refsItem;

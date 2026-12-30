@@ -1,5 +1,19 @@
 # 测试与验收
 
+## 空库工程创建
+
+独立 Release/x64 输出设置 TE1000_DAEMON_EXE 后运行 `node --test tests/library-create.test.js`。两项新增测试单独计数，原 GOAL-002A 名称与数量保持不变。验证 Schema、真实 daemon 策略、独立 Git 身份、越权和参数注入拒绝。保存夹具另测提前落盘、延迟落盘、GUID 复用、共享文件漂移和非空成员。Windows CI 在无 XAE 和 daemon 的隔离宿主运行恢复与保存夹具。工作站有历史进程时保留原进程，分别记录每个入口的结果。
+
+真实验收按[创建流程](PLC_OBJECT_API.md#创建独立空库)逐根执行。记录 XAE Build、模板、实际路径、已有根、预检摘要、创建回执、保存预览和最终审计。创建后的重载、独编、属性、传递依赖和消费分别验收。
+
+## 多根离线验收
+
+使用独立 Release/x64 输出和指向该输出的 TE1000_DAEMON_EXE。npm run test:offline 保留原有回归，并运行 tests/goal-002a.test.js 的 119 个离线用例。核对完整发现清单、失败原因、跳过数及[验收用例](../tests/goal-002a.test.js)。模拟接收器可验证目标参数和拒绝行为，无法证明真实 COM 归属、实际编译器、隐式构建范围或最终依赖图。
+
+新增 [L03-B2 验收用例](../tests/goal-002a-b2.test.js) 使用相同独立 daemon 构建。原离线入口退出后，单独执行 `node --test --test-reporter=tap tests/goal-002a-b2.test.js`。检查 56 个唯一名称、零失败、零取消、零跳过，连同原 119 项共 175 项。开发前 28 个预期失败仅作基线，实施后不能豁免。最后串行执行 `node daemon/test-ping.js`。恢复夹具要求无 XAE 或 daemon 进程，不能关闭他人的实例来放行。
+
+A18 按阶段判定。无启动与只读身份验证不能替代独立授权的实际四根、保存重载、构建归属、导出和恢复。缺失真实根时停止并交由工程授权人决策。禁止把离线通过作为部署许可。
+
 单目录模式覆盖 test-git-checkout.ps1、主 checkout Profile、跨策略审计锁夹具；必须额外完成 [真实单目录验收](TESTING.md#single-checkout-release-gate)，不能以单元测试代替。旧 live 脚本中的固定 linked-worktree 路径不适用于新模式，不能默认运行来创建新副本。
 
 ## 本地回归

@@ -1,5 +1,11 @@
 # 系统架构
 
+## 协议 v2 的连接与根身份
+
+前端只连接已有管道，在同一连接核验 daemon_identity 的协议、可执行文件、所有者、登录会话、进程代次字段、Solution 和策略摘要。断连后不重放。探测只进入空闲 STA 的缓存读取入口，读取前后复核 XAE 进程、Solution、System Manager 和已配置的 Git 身份。缺少可核验的本地分支引用时保守拒绝。普通工程调用仍经过原有 DTE 获取流程。
+
+启动清单在进程内固定。按序号字符顺序排序动作后用逗号连接。每行依次用竖线连接 rootId、manager、tree、project、configuration、platform 和动作串。既有策略文本后追加 TE1000_ROOT_MANIFEST=2 和换行，再追加按序号排序的根行。每行以 LF 结束，以 UTF-8 计算 SHA-256。未配置清单时保留旧摘要。
+
 单目录模式增加 GitCheckout 固定 checkout/branch/HEAD、策略指纹和操作前校验。独立策略 baseline 仍扫描同 Solution 全部历史 Pending Journal。详见 [验收状态](TESTING.md#single-checkout-release-gate)；以下内容中的隔离 Worktree 为旧模式背景。
 
 Node.js MCP 前端负责工具描述、参数校验和传输；独立 C# Daemon 在唯一 STA 上持有 XAE COM 并实施工程权限和审计。

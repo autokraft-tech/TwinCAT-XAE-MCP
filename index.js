@@ -135,15 +135,27 @@ function need(params, keys, action) {
 // statements below therefore run once at module load into this recorder, and
 // buildServer() replays them onto a new McpServer per factory call.
 const registrations = [];
+const manifestEnabled = !!process.env.TE1000_ROOT_MANIFEST;
 const server = {
   registerTool: (name, config, handler) => registrations.push([name, config, handler]),
 };
+if (manifestEnabled) {
+  if (process.env.TE1000_PROJECT_NAME === "NexPlcLibraries" &&
+      JSON.parse(process.env.TE1000_ROOT_MANIFEST).roots.some(r => r.actions.includes("create"))) {
+    server.registerTool("project_create_library", offlineSchemas.project_create_library,
+      async params => textResult(await bridgeCall("project_create_library", params)));
+  }
+  for (const name of ["xae_probe", "xae_inspect"]) {
+    server.registerTool(name, offlineSchemas[name], async params =>
+      text(JSON.stringify(await daemonClient.runViaDaemon(name, params))));
+  }
+}
 for (const name of ["project_changes", "project_save_preview", "project_save", "project_save_audit"]) {
-  server.registerTool(name, offlineSchemas[name], async () => textResult(await bridgeCall(name)));
+  server.registerTool(name, offlineSchemas[name], async params => textResult(await bridgeCall(name, params)));
 }
 
 server.registerTool("project_export_library", offlineSchemas.project_export_library,
-  async () => textResult(await bridgeCall("plc_project_save_as_library")));
+  async params => textResult(await bridgeCall("plc_project_save_as_library", params)));
 
 function buildServer() {
   const mcp = new McpServer(
@@ -166,6 +178,13 @@ function buildServer() {
     if (name.startsWith("project_") && !process.env.TE1000_WRITE_SOLUTION_PATH) continue;
     mcp.registerTool(name, offlineSchemas[name], async (params) => {
       try {
+        if (params.rootId && !manifestEnabled) throw new Error("UNSUPPORTED");
+        if (manifestEnabled && name !== "xae_inspect" && name !== "xae_probe") {
+          if (name === "plc_pou") return textResult(await bridgeCall("plc_pou_" + params.action, params));
+          if (name === "tc_tree") return textResult(await bridgeCall(
+            params.action === "get" ? "twincat_lookup_tree_item" : "twincat_list_children", params));
+          if (name === "plc_library") return textResult(await bridgeCall("plc_library_list_references", params));
+        }
         if (name === "plc_pou" && ["create", "set_decl", "set_impl"].includes(params.action))
           return textResult(await bridgeCall("plc_pou_" + params.action, params));
         return await handler(params);

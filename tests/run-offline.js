@@ -21,3 +21,8 @@ const branchSwitch = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolic
 if (branchSwitch.status !== 0) process.exit(branchSwitch.status || 1);
 const recovery = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(__dirname, "dev-recovery.test.ps1")], { stdio: "inherit", windowsHide: true });
 if (recovery.status !== 0) process.exit(recovery.status || 1);
+// Keep every existing safety check ahead of the GOAL-002A acceptance cases.
+const library = spawnSync(process.execPath, ["--test", path.join(__dirname, "library-create.test.js")], { stdio: "inherit", windowsHide: true });
+if (library.status !== 0) process.exit(library.status || 1);
+const contracts = spawnSync(process.execPath, ["--test", path.join(__dirname, "goal-002a.test.js")], { stdio: "inherit", windowsHide: true });
+if (contracts.status !== 0) process.exit(contracts.status || 1);

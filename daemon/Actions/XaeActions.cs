@@ -383,16 +383,37 @@ namespace Te1000Daemon
             {
                 dynamic dte = ctx.Dte();
                 dynamic sm = ctx.SysManager();
-                sm.ConfigurationManager.ActiveTargetPlatform = "TwinCAT RT (x64)";
-                string plcProject = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(OfflinePolicy.SolutionPath), OfflinePolicy.PlcDirectory, OfflinePolicy.PlcDirectory + ".plcproj");
+                string configuration = "Debug|TwinCAT RT (x64)";
+                if (ctx.Root == null) sm.ConfigurationManager.ActiveTargetPlatform = "TwinCAT RT (x64)";
+                else
+                {
+                    if ((string)sm.ConfigurationManager.ActiveTargetPlatform != ctx.Root.Platform)
+                        throw new BridgeException("Active platform does not match the approved root.");
+                    configuration = ctx.Root.Configuration + "|" + ctx.Root.Platform;
+                }
+                string plcProject = ctx.Root != null ? ctx.Root.ProjectPath(OfflinePolicy.SolutionPath) : System.IO.Path.Combine(System.IO.Path.GetDirectoryName(OfflinePolicy.SolutionPath), OfflinePolicy.PlcDirectory, OfflinePolicy.PlcDirectory + ".plcproj");
                 if (!System.IO.File.Exists(plcProject)) throw new BridgeException("PLC project not found: " + plcProject);
                 dynamic build = dte.Solution.SolutionBuild;
-                build.BuildProject("Debug|TwinCAT RT (x64)", plcProject, true);
+                build.BuildProject(configuration, plcProject, true);
                 GitCheckout.AssertPinned();
                 result["buildState"] = (int)build.BuildState;
                 result["lastBuildInfo"] = (int)build.LastBuildInfo;
                 result["project"] = plcProject;
-                result["configuration"] = "Debug|TwinCAT RT (x64)";
+                result["configuration"] = configuration;
+                if (ctx.Root != null)
+                {
+                    result["rootId"] = ctx.Root.Id;
+                    result["implicitProjects"] = null;
+                    result["independentBuildVerified"] = false;
+                    result["diagnostics"] = null;
+                    if (System.Runtime.InteropServices.Marshal.IsComObject((object)dte))
+                    {
+                        string error;
+                        var list = ReadErrorList(ctx, 200, "all", out error);
+                        if (list != null) result["diagnostics"] = new Json.JObj().Set("source", "DTE.ErrorList")
+                            .Set("items", list.Items).Set("total", list.TotalCount).Set("truncated", list.TotalCount > list.Items.Count);
+                    }
+                }
                 result["offline"] = true;
             });
             result["auditArchive"] = audit["archive"];

@@ -1,5 +1,20 @@
 # MCP 安装与配置
 
+## 多根配置与兼容
+
+仅在两端同时启用协议 2 时配置 TE1000_ROOT_MANIFEST。它是 JSON 字符串，包含数字 version 2 和非空 roots 数组。每项必须提供以下七个字段，实际取值须经工程授权人核实。
+
+|字段|约束|
+|---|---|
+|rootId|NexPlc_Core、NexPlc_Components、NexPlc_Process、NexPlc_Simulation 的唯一子集，或只读单根 MainPLC|
+|manager|同一已授权 System Manager，库 Dev 固定为 NexPlcLibraries|
+|tree|完整 TIPC^根 ID^实际项目节点名，禁止猜测本地化名称|
+|project|相对路径，格式为 根 ID/根 ID.plcproj，必须已存在且无链接|
+|configuration、platform|明确批准的构建配置和平台，调用方不能覆盖|
+|actions|唯一动作数组，包含 read。write、build、export 各自授权|
+
+库 Dev 使用 new-dev-profile.ps1 的 -Library、-AuthorizedBranch 和 -RootManifest，保留精确 WriteRoots 与 WriteTypes 的交集。启动前复核全部项目文件，禁止创建缺失根。旧 TE1000_PLC_ROOT 不提供多根后备权限。清单变化需新策略和重新授权。未经真实验收与部署批准不要安装或替换已有 Profile。
+
 单目录模式 Dev Profile 另固定 TE1000_GIT_WORKFLOW=single-checkout、TE1000_GIT_CHECKOUT、TE1000_GIT_BRANCH、TE1000_GIT_HEAD，并将其纳入前端/Daemon/生命周期策略指纹。复制完整生成配置，不手写扩权。真实验收状态见 [流程](DEVELOPMENT_WORKFLOW.md)。
 
 构建要求见 [README](../README.md)。本机 stdio Node MCP 连接 Named Pipe Daemon，无需网络监听或任意命令入口。

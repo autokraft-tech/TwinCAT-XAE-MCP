@@ -36,8 +36,13 @@ if ($envMap.TE1000_GIT_WORKFLOW) {
     if ($Action -notin @('status','diagnose','stop')) { Assert-XaeGitProfile $envMap }
 }
 elseif ($solution -eq $production -or $solution -eq (Join-Path $productionRoot 'NexPlcLibraries.sln')) { throw 'The primary checkout requires explicit single-checkout branch authorization.' }
+$manifestPolicy = ''
+if ($envMap.TE1000_ROOT_MANIFEST) {
+    if ($envMap.TE1000_GIT_WORKFLOW -cne 'single-checkout' -or $solution -ne (Join-Path $productionRoot 'NexPlcLibraries.sln')) { throw 'Manifest requires fixed library checkout.' }
+    $manifestPolicy = Get-XaeManifestPolicy $envMap.TE1000_ROOT_MANIFEST $solution -SkipFiles:($Action -eq 'stop')
+}
 foreach ($root in $envMap.TE1000_WRITE_ROOTS.Split(';')) {
-    if ($Action -ne 'stop') { Assert-XaeWriteRoot $root $envMap.TE1000_PLC_ROOT $solution }
+    if ($Action -ne 'stop') { Assert-XaeWriteRoot $root $envMap.TE1000_PLC_ROOT $solution $envMap.TE1000_ROOT_MANIFEST }
 }
 $allowed = @('604','609','605','606','615')
 if ($solution -eq (Join-Path $productionRoot 'NexPlcLibraries.sln')) { $allowed += @('601','603','610','611','612','613','614','618','654','655') }
@@ -54,6 +59,7 @@ foreach ($key in @('TE1000_MCP_SOLUTION_PATH','TE1000_WRITE_SOLUTION_PATH','TE10
 if ($envMap.TE1000_GIT_WORKFLOW) {
     foreach ($key in @('TE1000_GIT_WORKFLOW','TE1000_GIT_CHECKOUT','TE1000_GIT_BRANCH','TE1000_GIT_HEAD')) { $policyText += $key + '=' + $envMap[$key] + "`n" }
 }
+$policyText += $manifestPolicy
 $policyHash = Get-Sha $policyText
 $journalDir = Join-Path $env:LOCALAPPDATA ('NexPlcXaeMcp\save-audits\' + (Get-Sha ([IO.Path]::GetDirectoryName($solution).ToUpperInvariant())))
 $journalHistory = $journalDir

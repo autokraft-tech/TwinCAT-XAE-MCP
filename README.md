@@ -1,5 +1,7 @@
 # TwinCAT XAE MCP
 
+协议 v2 的[多根配置](docs/MCP_CONFIGURATION.md)和[缓存会话取证](docs/PLC_OBJECT_API.md)仅用于已批准的离线验证。真实工程和部署须独立授权。安全探测只用 xae_probe，旧 status 可能获取或启动 XAE。
+
 默认每仓库一个固定 checkout，以普通非 main 分支开发；正式只读和 Dev 通过正常关闭的租约交接同一 Solution。精确授权、contentHash、保存审计和离线构建仍然必需，见 [开发流程](docs/DEVELOPMENT_WORKFLOW.md) 与 [验收要求](docs/TESTING.md#single-checkout-release-gate)。
 
 基于 Beckhoff TwinCAT 3 XAE Automation Interface 的本地 MCP Server。兼容客户端通过 XAE 工程模型读取和编辑 PLC 对象，由 XAE 维护 GUID 和工程引用，不直接生成 PLC XML。

@@ -29,6 +29,153 @@ namespace Te1000Daemon
         private string _blocked;
         private Json.JObj _report;
 
+        internal Func<bool> Indeterminate { get; set; }
+        private string _creationTicket;
+        internal bool CreatingLibrary { get; private set; }
+        internal const string EmptyTemplate = "Empty PLC Template";
+        private const string ManagerFile = "NexPlcLibraries.tsproj";
+        private string LibraryFile { get { return Path.Combine(_scope.Id, _scope.Id + ".plcproj"); } }
+
+        internal Json.JArr LibraryFiles()
+        {
+            return new Json.JArr(new object[] { ManagerFile, LibraryFile });
+        }
+
+        private static readonly string[] Order = {
+            "NexPlcLibraries", "NexPlc_Core", "NexPlc_Components", "NexPlc_Process", "NexPlc_Simulation"
+        };
+
+        private string CreationDigest(List<string> names, Dictionary<string, byte[]> snapshot)
+        {
+            int index = Array.IndexOf(Order, _scope.Id);
+            var expected = new HashSet<string>(Order.Take(index), StringComparer.Ordinal);
+            if (index < 1 || names.Count != index || !expected.SetEquals(names) ||
+                Directory.EnumerateFileSystemEntries(_root).Any(p =>
+                    String.Equals(Path.GetFileName(p), _scope.Id, StringComparison.OrdinalIgnoreCase)))
+                throw new BridgeException("Expected absent library directory and exact predecessor roots.");
+            var manager = Xml(snapshot[ManagerFile]).Root.Elements("Project").Single();
+            var entries = manager.Elements("Plc").Single().Elements("Project").ToList();
+            if (entries.Count != index || !expected.SetEquals(entries.Select(e => (string)e.Attribute("Name"))))
+                throw new BridgeException("Disk and XAE PLC roots differ.");
+            var ids = new HashSet<Guid> { Guid.Parse((string)manager.Attribute("ProjectGUID")) };
+            foreach (var entry in entries)
+            {
+                string name = (string)entry.Attribute("Name");
+                string path = Path.Combine(name, name + ".plcproj");
+                Guid id = Guid.Parse((string)entry.Attribute("GUID"));
+                if (id == Guid.Empty || !ids.Add(id) || (string)entry.Attribute("PrjFilePath") != path ||
+                    Guid.Parse(ProjectField(Xml(snapshot[path]), "ProjectGuid")) != id)
+                    throw new BridgeException("Existing PLC identity mismatch.");
+            }
+            return Hash(Encoding.UTF8.GetBytes(_session + "|" + _scope.Id + "|" + Json.Write(Hashes(snapshot))));
+        }
+
+        private static string ProjectField(XDocument project, string key)
+        {
+            return project.Root.Elements().Where(e => e.Name.LocalName == "PropertyGroup")
+                .Elements().Single(e => e.Name.LocalName == key).Value;
+        }
+
+        internal Json.JObj PreviewLibrary(List<string> names)
+        {
+            AssertCanCloseOrCreate();
+            _creationTicket = CreationDigest(names, Snapshot());
+            return new Json.JObj().Set("previewHash", _creationTicket).Set("template", EmptyTemplate)
+                .Set("existingRoots", new Json.JArr(names.Cast<object>())).Set("expectedFiles", LibraryFiles())
+                .Set("tree", _scope.Tree);
+        }
+
+        internal void BeginLibrary(List<string> names, string hash)
+        {
+            string ticket = _creationTicket;
+            _creationTicket = null;
+            AssertCanCloseOrCreate();
+            if (ticket == null || hash != ticket || hash != CreationDigest(names, Snapshot()))
+                throw new BridgeException("Missing or stale library preview.");
+            Begin();
+            try
+            {
+                if (hash != CreationDigest(names, _before)) throw new BridgeException("Creation baseline changed.");
+                CreatingLibrary = true;
+                _report.Set("expectedFiles", LibraryFiles()).Set("template", EmptyTemplate)
+                    .Set("operation", "CreateChild").Set("previewHash", hash);
+                Persist();
+            }
+            catch { Block("Library preflight changed. Inspect journal."); throw; }
+        }
+
+        // Only a single appended PLC registration may differ in the shared manager.
+        private void CheckLibrary(Dictionary<string, byte[]> after, bool final)
+        {
+            Guid id = Guid.Empty;
+            if (after.ContainsKey(LibraryFile))
+            {
+                var plc = Xml(after[LibraryFile]);
+                id = Guid.Parse(ProjectField(plc, "ProjectGuid"));
+                if (id == Guid.Empty || plc.Root.Name.LocalName != "Project" ||
+                    ProjectField(plc, "Name") != _scope.Id ||
+                    plc.Descendants().Any(e => new[] { "Compile", "ProjectReference", "Reference", "Import", "Target" }
+                        .Contains(e.Name.LocalName, StringComparer.OrdinalIgnoreCase)))
+                    throw new BridgeException("Unexpected empty PLC project contents.");
+                var references = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var reference in plc.Descendants().Where(e => e.Name.LocalName == "PlaceholderReference"))
+                    if (!references.Add((string)reference.Attribute("Include")) ||
+                        !new[] { "Tc2_Standard", "Tc2_System", "Tc3_Module" }.Contains((string)reference.Attribute("Include")))
+                        throw new BridgeException("Unexpected template reference.");
+                foreach (var file in _before.Where(e => e.Key.EndsWith(".plcproj", StringComparison.OrdinalIgnoreCase)))
+                    if (Guid.Parse(ProjectField(Xml(file.Value), "ProjectGuid")) == id)
+                        throw new BridgeException("Reused PLC identity.");
+                if (_report.Has("projectGuid") && _report.Str("projectGuid") != id.ToString())
+                    throw new BridgeException("PLC identity changed during save.");
+                _report["projectGuid"] = id.ToString();
+            }
+            else if (final || _report.Has("projectGuid")) throw new BridgeException("Missing new PLC file.");
+            if (!final && EqualManager(after)) return;
+            var manager = Xml(after[ManagerFile]);
+            var entries = manager.Root.Elements("Project").Single().Elements("Plc").Single().Elements("Project").ToList();
+            var added = entries.Single(e => (string)e.Attribute("Name") == _scope.Id);
+            if (id == Guid.Empty || Guid.Parse((string)manager.Root.Element("Project").Attribute("ProjectGUID")) == id ||
+                Guid.Parse((string)added.Attribute("GUID")) != id ||
+                (string)added.Attribute("PrjFilePath") != LibraryFile ||
+                added.Descendants().Any(e => e.Name.LocalName == "TaskPouOid" || e.Name.LocalName == "Mapping"))
+                throw new BridgeException("Invalid new PLC registration.");
+            added.Remove();
+            if (!XNode.DeepEquals(manager, Xml(_before[ManagerFile])))
+                throw new BridgeException("Unrelated System Manager change.");
+        }
+
+        private bool EqualManager(Dictionary<string, byte[]> after)
+        {
+            return Hash(after[ManagerFile]) == Hash(_before[ManagerFile]);
+        }
+
+        private string _session;
+        private EngineeringRoot _scope;
+        private Dictionary<string, byte[]> _preview;
+        private string _previewHead, _previewPolicy;
+        private string PlcDirectory { get { return _scope == null ? OfflinePolicy.PlcDirectory : _scope.Id; } }
+        private string PlcTree { get { return _scope == null ? OfflinePolicy.PlcRoot : _scope.Tree; } }
+
+        internal void InvalidatePreview() { _preview = null; }
+
+        internal void Bind(EngineeringRoot root, string action, string session)
+        {
+            if (_session != session)
+            {
+                _preview = null;
+                if (_before != null) throw new BridgeException("Pending batch belongs to another session.");
+                _creationTicket = null;
+                _session = session;
+            }
+            if (_before != null && root != _scope)
+                throw new BridgeException("Another root owns the pending batch.");
+            if (action == "project_save_audit" && _report != null && _report.Str("rootId") != root.Id)
+                throw new BridgeException("Audit belongs to another root.");
+            if (root != _scope || action != "project_create_library") _creationTicket = null;
+            if (root != _scope || action != "project_save") _preview = null;
+            _scope = root;
+        }
+
         public ProjectSaveAudit(string solution)
         {
             _root = Path.GetDirectoryName(Path.GetFullPath(solution));
@@ -128,6 +275,7 @@ namespace Te1000Daemon
 
         public void AssertUnblocked()
         {
+            if (Indeterminate != null && Indeterminate()) throw new BridgeException("Unknown worker outcome. Preserve journal.");
             if (_blocked != null) throw new BridgeException("Save safety lock: " + _blocked);
         }
 
@@ -161,6 +309,9 @@ namespace Te1000Daemon
             _before = Snapshot();
             _checkpoint = _before;
             _report = new Json.JObj().Set("state", "pending").Set("gitStatusBefore", status).Set("solution", OfflinePolicy.SolutionPath).Set("beforeHashes", Hashes(_before));
+            if (_scope != null) _report.Set("rootId", _scope.Id).Set("policyHash", LifecycleIdentity.PolicyHash)
+                .Set("session", _session).Set("project", _scope.Project).Set("tree", _scope.Tree)
+                .Set("gitHead", Git("rev-parse", "HEAD"));
             Persist(); // Durable indeterminate-state marker BEFORE invoking a COM write.
         }
 
@@ -171,7 +322,7 @@ namespace Te1000Daemon
 
         public void BeforeObjectWrite(string path, bool create, int type = 604, string methodOwner = null)
         {
-            string prefix = OfflinePolicy.PlcRoot + "^";
+            string prefix = PlcTree + "^";
             if (!path.StartsWith(prefix, StringComparison.Ordinal)) throw new BridgeException("Invalid audited object path.");
             string objectPath = path.Substring(prefix.Length);
             string method = null;
@@ -186,7 +337,7 @@ namespace Te1000Daemon
             bool isInterface = type == 618 || type == 610 || type == 612 || type == 654 || type == 655;
             string extension = isInterface ? ".TcIO" : type == 615 ? ".TcGVL" :
                 type == 605 || type == 606 || type == 623 ? ".TcDUT" : ".TcPOU";
-            string relative = Path.Combine(OfflinePolicy.PlcDirectory, objectPath.Replace('^', Path.DirectorySeparatorChar) + extension);
+            string relative = Path.Combine(PlcDirectory, objectPath.Replace('^', Path.DirectorySeparatorChar) + extension);
             if (type == 601)
             {
                 Begin();
@@ -218,7 +369,9 @@ namespace Te1000Daemon
         public void AfterObjectWrite()
         {
             var after = Snapshot(); bool unsafeChange;
+            AssertUnblocked();
             _report["changes"] = Compare(after, out unsafeChange);
+            if (CreatingLibrary) CheckLibrary(after, false);
             _report["afterHashes"] = Hashes(after);
             if (unsafeChange)
             {
@@ -263,15 +416,25 @@ namespace Te1000Daemon
         public Json.JObj Preview()
         {
             AssertUnchanged();
+            var snapshot = _scope == null ? null : Snapshot();
             var preview = Changes().Set("expectedObjects", new Json.JArr(_expected.Cast<object>()))
                 .Set("expectedFolders", new Json.JArr(_folders.Cast<object>()))
                 .Set("hasEditBatch", _before != null).Set("warning", "File.SaveAll may change project metadata. Preview cannot predict COM save effects or guarantee transactional rollback.");
-            if (OfflinePolicy.LibraryLayout)
+            if (CreatingLibrary) preview["expectedFiles"] = LibraryFiles();
+            else if (OfflinePolicy.LibraryLayout)
             {
-                var xml = Xml(File.ReadAllBytes(Path.Combine(_root, OfflinePolicy.PlcDirectory, OfflinePolicy.PlcDirectory + ".plcproj")));
+                var xml = Xml(File.ReadAllBytes(Path.Combine(_root, PlcDirectory, PlcDirectory + ".plcproj")));
                 if (!xml.Descendants().Any(e => e.Name.LocalName == "None" &&
-                    (string)e.Attribute("Include") == OfflinePolicy.PlcDirectory + ".tmc"))
+                    (string)e.Attribute("Include") == PlcDirectory + ".tmc"))
                     preview["initialBuildWarning"] = "Missing TMC reference. First build can change PLC task and project metadata on SaveAll. Review the initial project baseline before building.";
+            }
+            if (_scope != null)
+            {
+                if (!Equal(snapshot, Snapshot())) throw new BridgeException("Preview drift.");
+                _previewHead = Git("rev-parse", "HEAD");
+                _previewPolicy = LifecycleIdentity.PolicyHash;
+                _preview = snapshot;
+                preview.Set("rootId", _scope.Id).Set("head", _previewHead.Trim());
             }
             return preview;
         }
@@ -343,7 +506,7 @@ namespace Te1000Daemon
                 }
                 foreach (string created in _created)
                 {
-                    string include = created.Substring(OfflinePolicy.PlcDirectory.Length + 1);
+                    string include = created.Substring(PlcDirectory.Length + 1);
                     var matches = b.Descendants().Where(e => e.Name.LocalName == "Compile" && string.Equals((string)e.Attribute("Include"), include, StringComparison.OrdinalIgnoreCase)).ToList();
                     if (matches.Count != 1) return "unexpected_project_references";
                     matches[0].Remove();
@@ -436,7 +599,10 @@ namespace Te1000Daemon
             {
                 byte[] oldBytes, newBytes; _before.TryGetValue(file, out oldBytes); after.TryGetValue(file, out newBytes);
                 if (oldBytes != null && newBytes != null && Hash(oldBytes) == Hash(newBytes)) continue;
-                string category = Classify(file, oldBytes, newBytes);
+                string category = CreatingLibrary
+                    ? (file == ManagerFile || file == LibraryFile ? "expected_creation_candidate" : "unexpected_creation_change")
+                    : _scope != null && !file.StartsWith(PlcDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                    ? "unexpected_cross_root_change" : Classify(file, oldBytes, newBytes);
                 if (!category.StartsWith("expected_", StringComparison.Ordinal) && !category.StartsWith("build_metadata_", StringComparison.Ordinal)) unsafeChange = true;
                 var change = new Json.JObj().Set("file", file).Set("category", category)
                     .Set("beforeHash", oldBytes == null ? null : Hash(oldBytes)).Set("afterHash", newBytes == null ? null : Hash(newBytes))
@@ -451,12 +617,23 @@ namespace Te1000Daemon
 
         public Json.JObj Save(Action save)
         {
+            if (_scope != null)
+            {
+                if (_scope.CreationOnly && !CreatingLibrary) throw new BridgeException("No pending creation.");
+                var snapshot = _preview;
+                _preview = null;
+                if (snapshot == null || _previewHead != Git("rev-parse", "HEAD") ||
+                    _previewPolicy != LifecycleIdentity.PolicyHash || !Equal(snapshot, Snapshot()))
+                    throw new BridgeException("Matching save preview required.");
+                Begin();
+                if (!Equal(snapshot, _checkpoint)) throw new BridgeException("Save snapshot changed.");
+            }
             return Execute(save, "File.SaveAll");
         }
 
         internal Json.JObj LibraryMetadata()
         {
-            var project = Xml(File.ReadAllBytes(Path.Combine(_root, OfflinePolicy.PlcDirectory, OfflinePolicy.PlcDirectory + ".plcproj")));
+            var project = Xml(File.ReadAllBytes(Path.Combine(_root, PlcDirectory, PlcDirectory + ".plcproj")));
             var metadata = new Json.JObj();
             foreach (var node in project.Root.Elements().Where(n => n.Name.LocalName == "PropertyGroup").Elements())
                 if (new[] { "Title", "Company", "ProjectVersion", "DefaultNamespace", "Namespace", "Author" }.Contains(node.Name.LocalName))
@@ -467,6 +644,10 @@ namespace Te1000Daemon
         internal Json.JObj Export(Action export)
         {
             AssertCanCloseOrCreate();
+            if (_scope != null && (_report == null || _report.Str("rootId") != _scope.Id ||
+                !_report.Bool("safe") || !_report.Bool("saved") || _report.Str("policyHash") != LifecycleIdentity.PolicyHash ||
+                _report.Str("gitHead") != Git("rev-parse", "HEAD")))
+                throw new BridgeException("Matching audited root required for export.");
             if (_last == null) throw new BridgeException("Save and audit before exporting a library.");
             return Execute(export, "library_export");
         }
@@ -489,14 +670,32 @@ namespace Te1000Daemon
                 var after = Snapshot();
                 bool unsafeChange;
                 var changes = Compare(after, out unsafeChange);
-                if (OfflinePolicy.LibraryLayout && operationName == "File.SaveAll")
+                if (CreatingLibrary) CheckLibrary(after, true);
+                else if (OfflinePolicy.LibraryLayout && operationName == "File.SaveAll")
                 {
-                    string project = Path.Combine(OfflinePolicy.PlcDirectory, OfflinePolicy.PlcDirectory + ".plcproj");
+                    string project = Path.Combine(PlcDirectory, PlcDirectory + ".plcproj");
                     byte[] xml;
                     if (!after.TryGetValue(project, out xml) || Classify(project, _before[project], xml) != "expected_project_references_or_formatting" ||
                         _expected.Any(file => !after.ContainsKey(file)) ||
                         _newMethods.Any(key => !_newIds.ContainsKey(key))) unsafeChange = true;
                 }
+                if (_scope != null && _newIds.Count != 0)
+                {
+                    var ids = new HashSet<string>(_newIds.Values, StringComparer.OrdinalIgnoreCase);
+                    if (ids.Count != _newIds.Count || ids.Contains(Guid.Empty.ToString())) unsafeChange = true;
+                    foreach (var entry in after)
+                    {
+                        if (!new[] { ".tcpou", ".tcdut", ".tcgvl", ".tcio" }.Contains(Path.GetExtension(entry.Key).ToLowerInvariant())) continue;
+                        foreach (var attribute in Xml(entry.Value).Descendants().Attributes("Id"))
+                        {
+                            Guid id;
+                            if (Guid.TryParse(attribute.Value, out id) && _newIds.ContainsValue(id.ToString()) && !ids.Remove(id.ToString()))
+                                unsafeChange = true;
+                        }
+                    }
+                    if (ids.Count != 0) unsafeChange = true;
+                }
+                AssertUnblocked();
                 _report["changes"] = changes; _report["afterHashes"] = Hashes(after);
                 _report["gitDiffAfter"] = Git("diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--", ".");
                 _report["saved"] = operationName == "File.SaveAll"; _report["safe"] = !unsafeChange;
@@ -517,7 +716,9 @@ namespace Te1000Daemon
                         .Set("archive", archive).Set("archiveHash", Hash(File.ReadAllBytes(archive))));
                 else if (File.Exists(_baseline))
                     File.Move(_baseline, _baseline + ".pre-build-" + Guid.NewGuid().ToString("N"));
+                AssertUnblocked();
                 File.Delete(_journal); // Only the successful audited protocol retires pending.
+                CreatingLibrary = false;
                 _last = after; _before = null; _checkpoint = null; _expected.Clear(); _created.Clear(); _newIds.Clear(); _methods.Clear(); _newMethods.Clear(); _memberTypes.Clear(); _folders.Clear();
                 return _report;
             }

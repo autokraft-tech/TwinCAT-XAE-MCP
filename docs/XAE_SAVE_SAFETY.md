@@ -1,5 +1,11 @@
 # 保存审计与安全恢复
 
+## 多根审计
+
+同一 Solution 一次只允许一个根有未完成的编辑。首次对象写入前持久记录意图。project_save_preview 在当前会话内绑定根、策略、HEAD 与全域快照。project_save 消费最近一次匹配预览，文件漂移、其他根在途、项目或编辑器脏状态不明时拒绝。构建后需再次预览、保存并检查 project_save_audit。多根响应仅投影所选根的摘要，完整审计留在本地。审计不是回滚。
+
+发现跨根或共享文件副作用、空产物、超时或未知写结果时停止。保留现场、临时导出目录、Pending、归档、租约与基线。仅由授权人核查差异与恢复条件，禁止重放或改用新清单绕过。
+
 单目录模式首次写入仍要求干净 checkout，固定分支和提交；每个策略 baseline 独立保存，所有历史 Pending Journal 都会阻断新会话。提交/分支切换前必须完成最终审计并正常关闭 XAE。旧审计不删改，详见 [流程](DEVELOPMENT_WORKFLOW.md) 与 [待验收事项](TESTING.md#single-checkout-release-gate)。
 
 所有可达 SaveAll 路径经过 STA 上的 SaveAudited，包括 project_save、xae.save_all、重载隐式保存。对象修改也审计磁盘，因为 CreateChild 可能在 SaveAll 前写文件。

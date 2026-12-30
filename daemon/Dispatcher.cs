@@ -73,6 +73,18 @@ namespace Te1000Daemon
                 resp["result"] = LifecycleIdentity.Info();
                 return resp;
             }
+            if (action == "xae_probe" || action == "xae_inspect")
+            {
+                var query = request.Obj("payload") ?? new Json.JObj();
+                bool inspect = action == "xae_inspect";
+                foreach (string key in query.Keys)
+                    if (key != "expectedSolutionPath" && !(inspect && (key == "rootId" || key == "sessionRef" || key == "section")))
+                        return resp.Set("ok", false).Set("error", "Unexpected inspection parameter.");
+                if (inspect && !(query["sessionRef"] is string))
+                    return resp.Set("ok", false).Set("error", "Missing session reference.");
+                return resp.Set("ok", true).Set("result", _worker.Inspect(
+                    () => _worker.Session.InspectCached(query, inspect)));
+            }
             if (action == "daemon_shutdown")
             {
                 var stopPayload = request.Obj("payload") ?? new Json.JObj();
@@ -178,11 +190,50 @@ namespace Te1000Daemon
             var result = _worker.Run(() =>
             {
                 var ctx = new ActionContext(action, payload, _worker.Session, _cache, _edits);
+                bool auditAction = ctx.Root != null && (action.StartsWith("project_", StringComparison.Ordinal) ||
+                    action == "plc_pou_create" || action == "plc_pou_set_decl" || action == "plc_pou_set_impl" ||
+                    action == "xae_solution_build" || action == "plc_project_save_as_library");
+                if (auditAction && (!OfflinePolicy.LibraryLayout || !GitCheckout.SingleCheckout))
+                    throw new BridgeException("Root operations require pinned library checkout.");
                 ctx.Dte(); // Exact Solution.FullName validation on the owning STA.
+                if (ctx.Root != null)
+                {
+                    ctx.SysManager();
+                    if (ctx.Root.CreationOnly && (action == "project_create_library" ||
+                        action == "project_save_audit" || action == "project_changes"))
+                        ctx.Session.AssertCreationManager(ctx.Root);
+                    else ctx.Session.AssertRoot(ctx.Root);
+                    if (auditAction) ctx.Session.SaveAudit.Bind(ctx.Root, action, ctx.Session.AuditSession());
+                    if (action == "xae_solution_build") ctx.Session.AssertSaved();
+                }
                 if (action == "xae_solution_build") _worker.Session.AssertRecoveredSaved();
                 _cache.Clear(); // Never carry RCWs or cached code across session changes.
                 Json.JObj data = handler(ctx);
-                if (data != null) data["session"] = _worker.Session.Info();
+                if (data != null && !EngineeringRoot.Enabled) data["session"] = _worker.Session.Info();
+                if (data != null && ctx.Root != null)
+                {
+                    data["rootId"] = ctx.Root.Id;
+                    if (action.StartsWith("project_", StringComparison.Ordinal))
+                    {
+                        var scoped = new Json.JObj();
+                        foreach (string key in new[] { "rootId", "head", "state", "operation", "safe", "saved", "blocked",
+                            "recovered", "expectedObjects", "expectedFolders", "hasEditBatch", "warning", "initialBuildWarning",
+                            "previewHash", "template", "expectedFiles", "projectGuid", "existingRoots", "tree" })
+                            if (data.Has(key)) scoped[key] = data[key];
+                        foreach (string key in new[] { "hashes", "beforeHashes", "afterHashes" })
+                        {
+                            var hashes = data.Obj(key);
+                            if (hashes == null) continue;
+                            var files = new Json.JObj();
+                            foreach (var pair in hashes)
+                                if (pair.Key.StartsWith(ctx.Root.Id + System.IO.Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+                                    (ctx.Root.CreationOnly && pair.Key == "NexPlcLibraries.tsproj"))
+                                    files[pair.Key] = pair.Value;
+                            scoped[key] = files;
+                        }
+                        return scoped;
+                    }
+                }
                 return data ?? new Json.JObj();
             }, timeout);
 

@@ -1,5 +1,9 @@
 # Daemon 生命周期
 
+## 协议 2 的无启动边界
+
+配置根清单时前端不自动启动 daemon。只有 xae_probe 和 xae_inspect 保证不新增 DTE、附着、打开工程或建立租约。用户已打开但 daemon 尚未持有的实例不能直接取证。sessionRef 不授予权限，进程代次、项目或 Git 身份漂移后须重新探测。探测不能释放审计锁。详见[配置](MCP_CONFIGURATION.md)及[恢复规则](XAE_SAVE_SAFETY.md)。
+
 固定主 checkout 允许精确授权的非 main 分支。正常审计关闭后才允许 commit/switch，并以新 Profile 重授权。任何 XAE 运行时 switch-branch.ps1 保守拒绝切换；发现同 Solution 已打开时不创建第二个实例。未知或旧格式租约不自动迁移，见 [流程](DEVELOPMENT_WORKFLOW.md)。
 
 managed Dev 使用当前用户交互计划任务，独立于客户端持有 Daemon/XAE。正式 nexplc_xae 保持只读；脚本不管理或升级正式 Release。

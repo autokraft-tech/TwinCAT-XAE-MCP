@@ -755,7 +755,7 @@ namespace Te1000Daemon
             dynamic item = ComHelpers.GetTreeItem(sm, path);
             int type = ((ITcSmTreeItem)(object)item).ItemType;
             OfflinePolicy.AssertObjectType(type);
-            string methodOwner = AssertMethodParent(sm, path, type);
+            string methodOwner = AssertMethodParent(sm, path, type, ctx.PlcTree);
             if (type == 601 || type == 613 || type == 614 || type == 654 || type == 655) throw new BridgeException("No editable declaration for this item.");
             string keyword = type == 609 || type == 610 ? "METHOD" : type == 604 ? "FUNCTION_BLOCK" :
                 type == 603 ? "FUNCTION" : type == 618 ? "INTERFACE" : type == 611 || type == 612 ? "PROPERTY" : "TYPE";
@@ -835,7 +835,7 @@ namespace Te1000Daemon
             string via = hasText ? "text" : "xml";
             int type = ((ITcSmTreeItem)(object)item).ItemType;
             OfflinePolicy.AssertObjectType(type);
-            string methodOwner = AssertMethodParent(sm, path, type);
+            string methodOwner = AssertMethodParent(sm, path, type, ctx.PlcTree);
             if (type != 604 && type != 609 && type != 603 && type != 613 && type != 614) throw new BridgeException("DUTs and GVLs have declarations only; ST implementation writes are disabled.");
             AssertImplementationWrite(ctx.Payload, PouHelper.GetImplementation((object)item), type, PouHelper.GetImplementationLanguage((object)item));
             ctx.Session.BeforeObjectWrite(path, false, type, methodOwner);
@@ -1315,32 +1315,32 @@ namespace Te1000Daemon
             AssertContentHash(payload, text, type);
         }
 
-        private static string LibraryOwner(ITcSmTreeItem parent, string path, int type)
+        private static string LibraryOwner(ITcSmTreeItem parent, string path, int type, string tree)
         {
             int expected = type == 610 || type == 612 ? 618 : type == 609 || type == 611 ? 604 :
                 type == 613 || type == 614 ? 611 : type == 654 || type == 655 ? 612 : 601;
             if (parent.PathName != path || parent.ItemType != expected)
                 throw new BridgeException("Wrong library object parent.");
             if (expected == 611 || expected == 612)
-                return LibraryOwner(parent.Parent, path.Substring(0, path.LastIndexOf('^')), expected);
+                return LibraryOwner(parent.Parent, path.Substring(0, path.LastIndexOf('^')), expected, tree);
             string owner = expected == 601 ? null : path;
-            while (path != OfflinePolicy.PlcRoot)
+            while (path != tree)
             {
                 path = path.Substring(0, path.LastIndexOf('^'));
                 parent = parent.Parent;
-                if (parent.PathName != path || parent.ItemType != (path == OfflinePolicy.PlcRoot ? 600 : 601))
+                if (parent.PathName != path || parent.ItemType != (path == tree ? 600 : 601))
                     throw new BridgeException("Library object ancestry mismatch.");
             }
             return owner;
         }
 
-        private static string AssertMethodParent(dynamic sm, string path, int type)
+        private static string AssertMethodParent(dynamic sm, string path, int type, string tree)
         {
             if (OfflinePolicy.LibraryLayout)
             {
                 var target = (ITcSmTreeItem)(object)ComHelpers.GetTreeItem(sm, path);
                 if (target.PathName != path) throw new BridgeException("Library target identity mismatch.");
-                return LibraryOwner(target.Parent, path.Substring(0, path.LastIndexOf('^')), type);
+                return LibraryOwner(target.Parent, path.Substring(0, path.LastIndexOf('^')), type, tree);
             }
             if (type != 609) return null;
             string owner = MethodTarget.Resolve(path, OfflinePolicy.PlcRoot, delegate(string current) {
@@ -1418,7 +1418,7 @@ namespace Te1000Daemon
                 if (name != (subType == 613 || subType == 654 ? "Get" : "Set")) throw new BridgeException("Invalid accessor name.");
                 vInfo = subType >= 654 ? null : new object[] { language };
             }
-            string owner = OfflinePolicy.LibraryLayout ? LibraryOwner(typedParent, parent, subType) : null;
+            string owner = OfflinePolicy.LibraryLayout ? LibraryOwner(typedParent, parent, subType, ctx.PlcTree) : null;
             ctx.Session.BeforeObjectWrite(parent + "^" + name, true, subType, owner);
             try
             {
