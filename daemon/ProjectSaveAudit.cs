@@ -33,11 +33,13 @@ namespace Te1000Daemon
         private string _creationTicket;
         internal bool CreatingLibrary { get; private set; }
         internal const string EmptyTemplate = "Empty PLC Template";
+        private const string SolutionFile = "NexPlcLibraries.sln";
         private const string ManagerFile = "NexPlcLibraries.tsproj";
         private string LibraryFile { get { return Path.Combine(_scope.Id, _scope.Id + ".plcproj"); } }
 
         internal Json.JArr LibraryFiles()
         {
+            if (_scope.GeneratedMetadata) return new Json.JArr(new object[] { ManagerFile, LibraryFile, SolutionFile });
             return new Json.JArr(new object[] { ManagerFile, LibraryFile });
         }
 
@@ -88,9 +90,11 @@ namespace Te1000Daemon
             return preview;
         }
 
-        private static void WarnCreation(Json.JObj preview, Dictionary<string, byte[]> snapshot)
+        private void WarnCreation(Json.JObj preview, Dictionary<string, byte[]> snapshot)
         {
-            preview["warning"] = "SaveAll may add solution configurations outside the creation scope. Review the solution baseline first.";
+            preview["warning"] = _scope.GeneratedMetadata
+                ? "Only exact new GUID configuration copies and the reviewed Core baseline transition are permitted."
+                : "SaveAll may add solution configurations outside the creation scope. Review the solution baseline first.";
             var projects = Xml(snapshot[ManagerFile]).Root.Element("Project").Element("Plc").Elements("Project");
             if (projects.Where(p => (string)p.Attribute("Name") == "NexPlcLibraries")
                 .Elements("Instance").Any(i => String.IsNullOrWhiteSpace((string)i.Attribute("TmcHash"))))
@@ -116,7 +120,7 @@ namespace Te1000Daemon
             catch { Block("Library preflight changed. Inspect journal."); throw; }
         }
 
-        // Only a single appended PLC registration may differ in the shared manager.
+        // Validate registration independently of optional generated metadata.
         private void CheckLibrary(Dictionary<string, byte[]> after, bool final)
         {
             Guid id = Guid.Empty;
@@ -142,6 +146,13 @@ namespace Te1000Daemon
                 _report["projectGuid"] = id.ToString();
             }
             else if (final || _report.Has("projectGuid")) throw new BridgeException("Missing new PLC file.");
+            if (_scope.GeneratedMetadata)
+            {
+                string delta = SolutionDelta(_before[SolutionFile], after[SolutionFile], id);
+                _report["solutionDelta"] = delta;
+                if (delta != "unchanged" && delta != "new_root_configuration_copy")
+                    throw new BridgeException("Unexpected solution changes.");
+            }
             if (!final && EqualManager(after)) return;
             var manager = Xml(after[ManagerFile]);
             var entries = manager.Root.Elements("Project").Single().Elements("Plc").Single().Elements("Project").ToList();
@@ -157,11 +168,25 @@ namespace Te1000Daemon
             if (_before.ContainsKey(solution) && after.ContainsKey(solution))
                 _report["solutionDelta"] = SolutionDelta(_before[solution], after[solution], id);
             _report["managerDelta"] = ManagerDelta(baseline, manager);
-            if (!XNode.DeepEquals(manager, baseline))
+            if (_scope.GeneratedMetadata && _scope.Id == "NexPlc_Core" && ApprovedCoreTransition(_before, manager))
+                _report["managerDelta"] = "approved_core_task_baseline";
+            else if (!XNode.DeepEquals(manager, baseline))
                 throw new BridgeException("Protected System Manager change: " + _report.Str("managerDelta"));
         }
 
-        // Diagnostics only. Never normalize the evidence or authorize a cross-root write.
+        // Exact reviewed first-save transition for NexPlcLibraries 3a54a96, Build 4026.20.
+        // The candidate excludes only the verified new PLC registration. Never wildcard task fields.
+        internal static bool ApprovedCoreTransition(Dictionary<string, byte[]> before, XDocument candidate)
+        {
+            return Hash(before[ManagerFile]) == "ee643855ce06efeb967edf67995e39bdacc912cfcd449868039303456b15bfc8" &&
+                Hash(before[SolutionFile]) == "0509a3ed2821e4da1e82918ee7676efa9344f3ff7baea6f5ab291e83da2bb44a" &&
+                Hash(before[@"NexPlcLibraries\PlcTask.TcTTO"]) == "1c5c6a35a76563d61f2839d44a16444108bd28ca61c851b50649ea7185638638" &&
+                Hash(before[@"NexPlcLibraries\NexPlcLibraries.plcproj"]) == "146c21e2200e71333eadaf44d3be29a69cee94a19f3a074025dce41370764c00" &&
+                Hash(before[@"NexPlcLibraries\POUs\MAIN.TcPOU"]) == "3d530f95fde656889d6e207303f37f82be51e1d1d21001a650bb028072bc3172" &&
+                Hash(Encoding.UTF8.GetBytes(candidate.ToString(SaveOptions.DisableFormatting))) ==
+                    "2af1eb4843a13272f80e84a8f440ba8d6dfeb7090986e23389c2807c3dbbf67f";
+        }
+
         internal static string SolutionDelta(byte[] before, byte[] after, Guid id)
         {
             if (before.SequenceEqual(after)) return "unchanged";
@@ -668,7 +693,7 @@ namespace Te1000Daemon
                 byte[] oldBytes, newBytes; _before.TryGetValue(file, out oldBytes); after.TryGetValue(file, out newBytes);
                 if (oldBytes != null && newBytes != null && Hash(oldBytes) == Hash(newBytes)) continue;
                 string category = CreatingLibrary
-                    ? (file == ManagerFile || file == LibraryFile ? "expected_creation_candidate" : "unexpected_creation_change")
+                    ? (file == ManagerFile || file == LibraryFile || (_scope.GeneratedMetadata && file == SolutionFile) ? "expected_creation_candidate" : "unexpected_creation_change")
                     : _scope != null && !file.StartsWith(PlcDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal)
                     ? "unexpected_cross_root_change" : Classify(file, oldBytes, newBytes);
                 if (!category.StartsWith("expected_", StringComparison.Ordinal) && !category.StartsWith("build_metadata_", StringComparison.Ordinal)) unsafeChange = true;

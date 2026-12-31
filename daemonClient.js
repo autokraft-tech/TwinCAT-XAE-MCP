@@ -240,11 +240,12 @@ function parseManifest(raw) {
         !r.tree.startsWith("TIPC^" + r.rootId + "^") || !/^TIPC\^\w+\^[\p{L}\p{N}_-]+$/u.test(r.tree) ||
         ![r.configuration, r.platform].every(v => /^[A-Za-z0-9_(). -]+$/.test(v)) ||
         !Array.isArray(r.actions) || !r.actions.includes("read") ||
-        !r.actions.every(a => ["read", "write", "export", "build", "create"].includes(a)) ||
+        !r.actions.every(a => ["read", "write", "export", "build", "create", "generated"].includes(a)) ||
         new Set(r.actions).size !== r.actions.length ||
         (r.rootId === "MainPLC" && (r.actions.length !== 1 || profile.roots.length !== 1))) unsupported();
+    if (r.actions.includes("generated") && !r.actions.includes("create")) unsupported();
     if (r.actions.includes("create") && (profile.roots.length !== 1 ||
-        r.manager !== "NexPlcLibraries" || r.actions.length !== 2)) unsupported();
+        r.manager !== "NexPlcLibraries" || r.actions.length !== (r.actions.includes("generated") ? 3 : 2))) unsupported();
     roots.set(r.rootId, r);
   }
   return roots;

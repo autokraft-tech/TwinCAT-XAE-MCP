@@ -61,9 +61,22 @@ internal static class ProjectSaveAuditTests
     private static void Run(Action<ProjectSaveAudit> test) { var audit = Fixture(); try { test(audit); } finally { Cleanup(); } }
     private static void Begin(ProjectSaveAudit audit) { audit.BeforeObjectWrite(OfflinePolicy.PlcRoot + "^03_POUs^FB_Test", false); }
 
-    public static int Main()
+    public static int Main(string[] args)
     {
-        try { return Tests(); }
+        try
+        {
+            if (args.Length == 1 && args[0] == "generated")
+            {
+                Environment.SetEnvironmentVariable("TE1000_ROOT_MANIFEST",
+                    "{\"version\":2,\"roots\":[{\"rootId\":\"NexPlc_Core\",\"manager\":\"NexPlcLibraries\"," +
+                    "\"tree\":\"TIPC^NexPlc_Core^CoreProject\",\"project\":\"NexPlc_Core/NexPlc_Core.plcproj\"," +
+                    "\"configuration\":\"Debug\",\"platform\":\"x64\",\"actions\":[\"read\",\"create\",\"generated\"]}]}");
+                foreach (var scenario in new[] { "copy", "extra", "shared", "tmc" }) LibraryCreation(scenario);
+                Console.WriteLine("generated metadata checks passed: " + _checks);
+                return 0;
+            }
+            return Tests();
+        }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
     // Only disposable, deliberately minimal parser fixtures, never opened by XAE.
@@ -84,7 +97,11 @@ internal static class ProjectSaveAuditTests
                 (scenario == "tmc" ? entry(old, oldId).Replace("/>", "><Instance/></Project>") : entry(old, oldId)) + "</Plc></Project></TcSmProject>";
             Directory.CreateDirectory(Path.Combine(_dir, old));
             OfflinePolicy.SolutionPath = Path.Combine(_dir, old + ".sln");
-            Write(old + ".sln", "offline fixture");
+            const string source = "{81F5B621-B136-4E8B-92B1-FE268ED7C8BC}";
+            const string row = "\t\t" + source + ".Debug|x64.ActiveCfg = Debug|x64\r\n";
+            const string header = "\tGlobalSection(ProjectConfigurationPlatforms) = postSolution\r\n";
+            const string end = "\tEndGlobalSection\r\n";
+            Write(old + ".sln", scenario == "copy" || scenario == "extra" ? header + row + end : "offline fixture");
             Write(old + ".tsproj", manager);
             Write(old + "/" + old + ".plcproj", file(old, oldId));
             Git("init -q"); Git("add .");
@@ -111,12 +128,21 @@ internal static class ProjectSaveAuditTests
                 if (scenario == "tmc") updated = updated.Replace("<Instance/>", "<Instance TmcHash='new'/>");
                 if (scenario == "shared") updated = updated.Replace("<Plc>", "<Task/><Plc>");
                 Write(old + ".tsproj", updated);
+                if (scenario == "copy" || scenario == "extra")
+                    Write(old + ".sln", header + row + row.Replace(source, "{" + id + "}") + end +
+                        (scenario == "extra" ? "unrelated" : ""));
             };
             if (scenario == "early") write();
             audit.AfterObjectWrite();
             Reject(() => audit.Save(() => {}), "no save without new preview");
             audit.Preview();
-            if (scenario == "normal" || scenario == "early")
+            if (scenario == "copy" && scope.GeneratedMetadata)
+            {
+                Check(preview.Arr("expectedFiles").Count == 3, "preview solution scope");
+                var saved = audit.Save(write);
+                Check(saved.Bool("safe") && saved.Str("solutionDelta") == "new_root_configuration_copy", "approved copy");
+            }
+            else if (scenario == "normal" || scenario == "early")
             {
                 var result = audit.Save(() => { if (scenario == "normal") write(); });
                 Check(result.Bool("safe") && result.Str("projectGuid") == newId, "verified create");
@@ -162,7 +188,7 @@ internal static class ProjectSaveAuditTests
             "{\"version\":2,\"roots\":[{\"rootId\":\"NexPlc_Core\",\"manager\":\"NexPlcLibraries\"," +
             "\"tree\":\"TIPC^NexPlc_Core^CoreProject\",\"project\":\"NexPlc_Core/NexPlc_Core.plcproj\"," +
             "\"configuration\":\"Debug\",\"platform\":\"x64\",\"actions\":[\"read\",\"create\"]}]}");
-        foreach (string scenario in new[] { "normal", "early", "reuse", "shared", "compile", "tmc" })
+        foreach (string scenario in new[] { "normal", "early", "reuse", "shared", "compile", "tmc", "copy" })
             LibraryCreation(scenario);
         Run(audit => {
             Environment.SetEnvironmentVariable("TE1000_GIT_WORKFLOW", "single-checkout");
