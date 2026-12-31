@@ -379,6 +379,60 @@ namespace Te1000Daemon
         }
 
         // xae_solution_build (L5436-5502).
+        // Observe dependencies actually scheduled by DTE; BuildProject alone cannot prove isolation.
+        private static void BuildObserved(object raw, string configuration, string project, EngineeringRoot root, Json.JObj result)
+        {
+            VsInterop.EnsureResolver();
+            var dte = (EnvDTE.DTE)raw;
+            var events = dte.Events.BuildEvents;
+            var starts = new Json.JArr();
+            var ends = new Json.JArr();
+            bool completed = false;
+            bool targetOnly = true;
+            Func<string, string, string, bool> matches = delegate(string name, string cfg, string platform)
+            {
+                if (string.IsNullOrEmpty(name) || cfg != root.Configuration || platform != root.Platform) return false;
+                return String.Equals(name, project, StringComparison.OrdinalIgnoreCase) ||
+                    String.Equals(name.Replace('\\', '/'), root.Project, StringComparison.OrdinalIgnoreCase);
+            };
+            EnvDTE._dispBuildEvents_OnBuildProjConfigBeginEventHandler begin =
+                delegate(string name, string cfg, string platform, string solution)
+                {
+                    targetOnly &= matches(name, cfg, platform);
+                    starts.Add(new Json.JObj().Set("project", name).Set("configuration", cfg).Set("platform", platform));
+                };
+            EnvDTE._dispBuildEvents_OnBuildProjConfigDoneEventHandler end =
+                delegate(string name, string cfg, string platform, string solution, bool success)
+                {
+                    targetOnly &= success && matches(name, cfg, platform);
+                    ends.Add(new Json.JObj().Set("project", name).Set("configuration", cfg).Set("platform", platform).Set("success", success));
+                };
+            EnvDTE._dispBuildEvents_OnBuildDoneEventHandler done =
+                delegate(EnvDTE.vsBuildScope scope, EnvDTE.vsBuildAction action)
+                {
+                    completed = scope == EnvDTE.vsBuildScope.vsBuildScopeProject &&
+                        action == EnvDTE.vsBuildAction.vsBuildActionBuild;
+                };
+            events.OnBuildProjConfigBegin += begin;
+            try
+            {
+                events.OnBuildProjConfigDone += end;
+                try
+                {
+                    events.OnBuildDone += done;
+                    try { dte.Solution.SolutionBuild.BuildProject(configuration, project, true); }
+                    finally { events.OnBuildDone -= done; }
+                }
+                finally { events.OnBuildProjConfigDone -= end; }
+            }
+            finally { events.OnBuildProjConfigBegin -= begin; }
+            var build = dte.Solution.SolutionBuild;
+            bool isolated = completed && targetOnly && starts.Count == 1 && ends.Count == 1 &&
+                build.BuildState == EnvDTE.vsBuildState.vsBuildStateDone && build.LastBuildInfo == 0;
+            result.Set("buildStarted", starts).Set("buildFinished", ends).Set("projectBuildDone", completed)
+                .Set("onlyTargetObserved", isolated);
+        }
+
         private static Json.JObj XaeSolutionBuild(ActionContext ctx)
         {
             var result = new Json.JObj();
@@ -397,7 +451,9 @@ namespace Te1000Daemon
                 string plcProject = ctx.Root != null ? ctx.Root.ProjectPath(OfflinePolicy.SolutionPath) : System.IO.Path.Combine(System.IO.Path.GetDirectoryName(OfflinePolicy.SolutionPath), OfflinePolicy.PlcDirectory, OfflinePolicy.PlcDirectory + ".plcproj");
                 if (!System.IO.File.Exists(plcProject)) throw new BridgeException("PLC project not found: " + plcProject);
                 dynamic build = dte.Solution.SolutionBuild;
-                build.BuildProject(configuration, plcProject, true);
+                if (ctx.Root != null && Marshal.IsComObject((object)dte))
+                    BuildObserved((object)dte, configuration, plcProject, ctx.Root, result);
+                else build.BuildProject(configuration, plcProject, true);
                 GitCheckout.AssertPinned();
                 result["buildState"] = (int)build.BuildState;
                 result["lastBuildInfo"] = (int)build.LastBuildInfo;
@@ -413,6 +469,11 @@ namespace Te1000Daemon
                     {
                         string error;
                         var list = ReadErrorList(ctx, 200, "all", out error);
+                        if (list != null && list.TotalCount == 0 && result.Bool("onlyTargetObserved"))
+                        {
+                            result["independentBuildVerified"] = true;
+                            result["implicitProjects"] = new Json.JArr();
+                        }
                         if (list != null) result["diagnostics"] = new Json.JObj().Set("source", "DTE.ErrorList")
                             .Set("items", list.Items).Set("total", list.TotalCount).Set("truncated", list.TotalCount > list.Items.Count);
                     }

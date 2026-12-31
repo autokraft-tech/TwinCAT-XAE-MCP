@@ -30,6 +30,9 @@ namespace Te1000Daemon
         private Json.JObj _report;
 
         internal Func<bool> Indeterminate { get; set; }
+        private string _infoTicket;
+        private Json.JObj _infoTarget;
+        internal bool EditingInfo { get { return _infoTarget != null; } }
         private string _creationTicket;
         internal bool CreatingLibrary { get; private set; }
         internal const string EmptyTemplate = "Empty PLC Template";
@@ -260,6 +263,7 @@ namespace Te1000Daemon
                 throw new BridgeException("Another root owns the pending batch.");
             if (action == "project_save_audit" && _report != null && _report.Str("rootId") != root.Id)
                 throw new BridgeException("Audit belongs to another root.");
+            if (root != _scope || action != "project_library_info") _infoTicket = null;
             if (root != _scope || action != "project_create_library") _creationTicket = null;
             if (root != _scope || action != "project_save") _preview = null;
             _scope = root;
@@ -279,17 +283,45 @@ namespace Te1000Daemon
                     _blocked = "An unfinished or unsafe save journal exists in this solution's session history; preserve and diagnose.";
             }
             if (File.Exists(_journal)) _blocked = "An unfinished or unsafe save journal exists: " + _journal + ". Inspect it; do not replay writes.";
-            else if (_blocked == null && File.Exists(_baseline))
+            else if (_blocked == null && (File.Exists(_baseline) || !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("TE1000_RESUME_AUDIT"))))
             {
                 try
                 {
-                    var baseline = Json.ParseObject(File.ReadAllText(_baseline));
+                    string sourceFile = _baseline, sourcePolicy = LifecycleIdentity.PolicyHash;
+                    if (!File.Exists(_baseline))
+                    {
+                        string resume = Environment.GetEnvironmentVariable("TE1000_RESUME_AUDIT");
+                        if (Environment.GetEnvironmentVariable("TE1000_GIT_WORKFLOW") != "single-checkout" ||
+                            !OfflinePolicy.LibraryLayout || !EngineeringRoot.Valid || EngineeringRoot.All.Single().CreationOnly ||
+                            !System.Text.RegularExpressions.Regex.IsMatch(resume, @"^[0-9a-f]{64}:[0-9a-f]{64}\z"))
+                            throw new BridgeException("Invalid audit handoff.");
+                        sourcePolicy = resume.Split(':')[0];
+                        dir = Path.Combine(Directory.GetParent(dir).FullName, sourcePolicy);
+                        sourceFile = Path.Combine(dir, "baseline.json");
+                        if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0 ||
+                            (File.GetAttributes(sourceFile) & FileAttributes.ReparsePoint) != 0 ||
+                            Hash(File.ReadAllBytes(sourceFile)) != resume.Split(':')[1])
+                            throw new BridgeException("Predecessor baseline mismatch.");
+                    }
+                    var baseline = Json.ParseObject(File.ReadAllText(sourceFile));
                     string archive = baseline.Str("archive");
                     if (Path.GetDirectoryName(Path.GetFullPath(archive)) != dir || Hash(File.ReadAllBytes(archive)) != baseline.Str("archiveHash"))
                         throw new BridgeException("Recovery archive identity/hash mismatch.");
                     var report = Json.ParseObject(File.ReadAllText(archive));
+                    if (sourceFile != _baseline)
+                    {
+                        var target = EngineeringRoot.All.Single();
+                        string branch = Environment.GetEnvironmentVariable("TE1000_GIT_BRANCH");
+                        var session = report.Str("session").Split('|');
+                        if (session.Length != 7 || session[3] != target.Manager || session[4] != branch ||
+                            session[5] != baseline.Str("gitHead").Trim() || session[6] != sourcePolicy ||
+                            report.Str("rootId") != target.Id || report.Str("project") != target.Project ||
+                            report.Str("tree") != target.Tree || report.Str("policyHash") != sourcePolicy ||
+                            report.Str("operation") != "File.SaveAll" || (File.GetAttributes(archive) & FileAttributes.ReparsePoint) != 0)
+                            throw new BridgeException("Predecessor root or branch mismatch.");
+                    }
                     var snapshot = Snapshot();
-                    if (baseline.Str("policyHash") != LifecycleIdentity.PolicyHash || baseline.Str("solution") != Path.GetFullPath(solution) ||
+                    if (baseline.Str("policyHash") != sourcePolicy || baseline.Str("solution") != Path.GetFullPath(solution) ||
                         baseline.Str("gitHead") != Git("rev-parse", "HEAD") || baseline.Str("gitStatus") != Git("status", "--porcelain=v1", "--untracked-files=all") ||
                         baseline.Str("gitDiffHash") != Hash(Encoding.UTF8.GetBytes(Git("diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--", "."))) ||
                         report.Str("solution") != Path.GetFullPath(solution) || report.Str("state") != "completed_and_audited" || !report.Bool("safe") || !report.Bool("saved") ||
@@ -411,6 +443,7 @@ namespace Te1000Daemon
 
         public void BeforeObjectWrite(string path, bool create, int type = 604, string methodOwner = null)
         {
+            if (EditingInfo) throw new BridgeException("Save ProjectInfo before editing members.");
             string prefix = PlcTree + "^";
             if (!path.StartsWith(prefix, StringComparison.Ordinal)) throw new BridgeException("Invalid audited object path.");
             string objectPath = path.Substring(prefix.Length);
@@ -589,12 +622,19 @@ namespace Te1000Daemon
             if (ext == ".plcproj" && before != null)
             {
                 var a = Xml(before); var b = Xml(after);
+                if (EditingInfo)
+                {
+                    if (file != LibraryFile || !MatchInfoDelta(a, b, _infoTarget))
+                        return "critical_library_information";
+                }
+                var touched = new HashSet<XElement>();
                 foreach (string folder in _folders)
                 {
                     var entries = b.Descendants().Where(e => e.Name.LocalName == "Folder" &&
                         (string)e.Attribute("Include") == folder).ToList();
                     if (entries.Count != 1 || entries[0].HasElements || entries[0].Attributes().Count() != 1)
                         return "unexpected_folder_metadata";
+                    touched.Add(entries[0].Parent);
                     entries[0].Remove();
                 }
                 foreach (string created in _created)
@@ -602,8 +642,13 @@ namespace Te1000Daemon
                     string include = created.Substring(PlcDirectory.Length + 1);
                     var matches = b.Descendants().Where(e => e.Name.LocalName == "Compile" && string.Equals((string)e.Attribute("Include"), include, StringComparison.OrdinalIgnoreCase)).ToList();
                     if (matches.Count != 1) return "unexpected_project_references";
+                    touched.Add(matches[0].Parent);
                     matches[0].Remove();
                 }
+                if (!XNode.DeepEquals(a, b) && _scope != null)
+                    foreach (var group in touched)
+                        if (group.Parent == b.Root && group.Name == b.Root.Name.Namespace + "ItemGroup" &&
+                            !group.HasAttributes && !group.Nodes().Any()) group.Remove();
                 return XNode.DeepEquals(a, b) ? "expected_project_references_or_formatting" : "critical_plc_project_metadata";
             }
             if ((ext == ".tcio" || ext == ".tcpou" || ext == ".tcdut" || ext == ".tcgvl") && _expected.Contains(file))
@@ -724,6 +769,111 @@ namespace Te1000Daemon
             return Execute(save, "File.SaveAll");
         }
 
+        internal static Json.JObj TargetInfo(string id)
+        {
+            string ns, description;
+            switch (id)
+            {
+                case "NexPlc_Core":
+                    ns = "NexCore"; description = "Common types, interfaces, interlocks and diagnostic services for the autokraft NexPlc framework."; break;
+                case "NexPlc_Components":
+                    ns = "NexComp"; description = "Reusable sensors, actuators and industrial automation components for the autokraft NexPlc framework."; break;
+                case "NexPlc_Process":
+                    ns = "NexProc"; description = "Reusable process control functions and equipment control components for the autokraft NexPlc framework."; break;
+                case "NexPlc_Simulation":
+                    ns = "NexSim"; description = "Simulation models for testing and validating NexPlc automation components and process control applications."; break;
+                default: throw new BridgeException("Not a library root.");
+            }
+            return new Json.JObj().Set("Company", "autokraft").Set("Title", id.Replace('_', ' '))
+                .Set("Version", "0.1.0.0").Set("DefaultNamespace", ns).Set("Author", "autokraft").Set("Description", description);
+        }
+
+        // Only scalar leaves returned by the current XAE instance, never caller-supplied XML.
+        internal static string InfoRequest(XDocument doc, Json.JObj target)
+        {
+            var info = doc.Elements("TreeItem").Elements("IECProjectDef").Elements("ProjectInfo").Single();
+            var result = new XElement(info.Name);
+            foreach (var pair in target)
+            {
+                var item = info.Elements(pair.Key).Single();
+                if (item.HasAttributes || item.HasElements ||
+                    (item.Value.Length != 0 && item.Value != (string)pair.Value))
+                    throw new BridgeException("Conflicting or unsupported ProjectInfo field: " + pair.Key);
+                result.Add(new XElement(item.Name, (string)pair.Value));
+            }
+            return new XElement(doc.Root.Name, new XElement(info.Parent.Name, result)).ToString(SaveOptions.DisableFormatting);
+        }
+
+        internal static bool MatchInfoDelta(XDocument before, XDocument after, Json.JObj target)
+        {
+            var first = before.Root.Elements().First(e => e.Name.LocalName == "PropertyGroup" && !e.HasAttributes);
+            var second = after.Root.Elements(first.Name).First(e => !e.HasAttributes);
+            foreach (var pair in target)
+            {
+                var key = first.Name.Namespace + (pair.Key == "Version" ? "ProjectVersion" : pair.Key);
+                var left = first.Elements(key).ToArray();
+                var right = second.Elements(key).ToArray();
+                if (left.Length > 1 || right.Length != 1 || right[0].HasAttributes || right[0].HasElements ||
+                    right[0].Value != (string)pair.Value || left.Any(e => e.HasAttributes || e.HasElements ||
+                    (e.Value.Length != 0 && e.Value != (string)pair.Value))) return false;
+                left.Remove();
+                right.Remove();
+            }
+            return XNode.DeepEquals(before, after);
+        }
+
+        internal void AuthorizeInfo(string liveHash, Json.JObj target, bool preview)
+        {
+            AssertCanCloseOrCreate();
+            string ticket = Hash(Encoding.UTF8.GetBytes(_session + "|" + _scope.Id + "|" + liveHash + "|" + Json.Write(Hashes(Snapshot()))));
+            if (preview) { _infoTicket = ticket; return; }
+            var expected = _infoTicket;
+            _infoTicket = null;
+            if (ticket != expected) throw new BridgeException("Fresh matching ProjectInfo preview required.");
+            Begin();
+            _infoTarget = target;
+            _report.Set("operation", "ProjectInfo").Set("projectInfo", target).Set("projectInfoHash", liveHash);
+            Persist();
+        }
+
+        internal static XDocument ParseSurface(string text)
+        {
+            using (var reader = System.Xml.XmlReader.Create(new StringReader(text),
+                new System.Xml.XmlReaderSettings { DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null }))
+                return XDocument.Load(reader);
+        }
+
+        internal static Json.JObj ProjectInfo(XDocument doc)
+        {
+            var def = doc.Elements("TreeItem").Elements("IECProjectDef").Single();
+            var info = def.Elements("ProjectInfo").Single();
+            var fields = new Json.JObj();
+            foreach (var item in info.Elements())
+                if (!item.HasElements && item.Value.Length <= 1024) fields[item.Name.LocalName] = item.Value;
+            var names = new Json.JArr();
+            foreach (var item in def.Descendants("VSProperty"))
+                names.Add((string)item.Attribute("Name") ?? (string)item.Element("Name") ?? "unknown");
+            return new Json.JObj().Set("fields", fields).Set("vsProperties", names)
+                .Set("hash", Hash(Encoding.UTF8.GetBytes(info.ToString(SaveOptions.DisableFormatting))));
+        }
+
+        internal static Json.JObj ReadLibraryFields(string path)
+        {
+            var bytes = File.ReadAllBytes(path);
+            var project = Xml(bytes);
+            var fields = new Json.JObj();
+            foreach (string key in new[] { "Name", "ProjectGuid", "ProgramVersion", "Title", "Description",
+                "Company", "Author", "ProjectVersion", "DefaultNamespace", "Namespace", "Placeholder",
+                "LibraryCategory", "ForceQualifiedOnly", "GenerateLibraryInfo", "Released", "CompilerVersion" })
+            {
+                var values = project.Root.Elements().Where(e => e.Name.LocalName == "PropertyGroup" && !e.HasAttributes)
+                    .Elements().Where(e => e.Name.LocalName == key && !e.HasAttributes && !e.HasElements).ToArray();
+                fields[key] = values.Length == 1 ? values[0].Value : null;
+            }
+            return new Json.JObj().Set("sha256", Hash(bytes)).Set("fields", fields)
+                .Set("compileCount", project.Descendants().Count(e => e.Name.LocalName == "Compile"));
+        }
+
         internal Json.JObj LibraryMetadata()
         {
             var project = Xml(File.ReadAllBytes(Path.Combine(_root, PlcDirectory, PlcDirectory + ".plcproj")));
@@ -772,6 +922,7 @@ namespace Te1000Daemon
                 {
                     string project = Path.Combine(PlcDirectory, PlcDirectory + ".plcproj");
                     byte[] xml;
+                    if (EditingInfo && (!after.ContainsKey(project) || _before[project].SequenceEqual(after[project]))) unsafeChange = true;
                     if (!after.TryGetValue(project, out xml) || Classify(project, _before[project], xml) != "expected_project_references_or_formatting" ||
                         _expected.Any(file => !after.ContainsKey(file)) ||
                         _newMethods.Any(key => !_newIds.ContainsKey(key))) unsafeChange = true;
@@ -814,6 +965,7 @@ namespace Te1000Daemon
                     File.Move(_baseline, _baseline + ".pre-build-" + Guid.NewGuid().ToString("N"));
                 AssertUnblocked();
                 File.Delete(_journal); // Only the successful audited protocol retires pending.
+                _infoTarget = null;
                 CreatingLibrary = false;
                 _last = after; _before = null; _checkpoint = null; _expected.Clear(); _created.Clear(); _newIds.Clear(); _methods.Clear(); _newMethods.Clear(); _memberTypes.Clear(); _folders.Clear();
                 return _report;

@@ -63,6 +63,19 @@ test("raw create policy pins checkout, single absent target, action and non-over
     TE1000_GIT_BRANCH: "feature/create", TE1000_GIT_HEAD: git("rev-parse", "HEAD") };
   const args = { rootId: core.rootId, action: "create", expectedHash: "absent", previewHash: "b".repeat(64) };
   const check = (p, extra = {}) => policy("project_create_library", p, { ...profile, ...extra });
+  const writer = { ...target, actions: ["read", "write", "build"] };
+  const edit = { ...profile, ...multi([writer]), TE1000_WRITE_ROOTS: writer.tree + "^ProjectInfo;" + writer.tree + "^POUs",
+    TE1000_PLC_WRITE_TYPES: "601;603" };
+  const meta = { rootId: target.rootId, action: "preview", expectedHash: "d".repeat(64) };
+  assert.equal(policy("project_library_info", meta, edit).allowed, true);
+  assert.equal(policy("project_library_info", { ...meta, progId: "Goal002a.Fixture.NoCOM" }, edit).allowed, true);
+  for (const extra of [{ progId: "foreign" }, { xml: "<Commands/>" }, { action: "save" }, { expectedHash: "absent" }, { rootId: components.rootId }])
+    assert.equal(policy("project_library_info", { ...meta, ...extra }, edit).allowed, false);
+  assert.equal(policy("project_library_info", meta, profile).allowed, false);
+  const folder = { rootId: target.rootId, parent: writer.tree, name: "POUs", expectedHash: "absent", subType: 601 };
+  assert.equal(policy("plc_pou_create", folder, edit).allowed, true);
+  for (const extra of [{ name: "Other" }, { subType: 603, returnType: "BOOL" }, { name: "GVLs" }])
+    assert.equal(policy("plc_pou_create", { ...folder, ...extra }, edit).allowed, false);
   const valid = check(args);
   assert.equal(valid.allowed, true, valid.reason);
   for (const bad of [{ template: "Standard PLC Template" }, { before: "other" }, { expectedHash: "present" },

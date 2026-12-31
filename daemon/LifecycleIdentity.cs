@@ -122,6 +122,8 @@ namespace Te1000Daemon
                 if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TE1000_GIT_WORKFLOW")))
                     foreach (string key in new[] { "TE1000_GIT_WORKFLOW", "TE1000_GIT_CHECKOUT", "TE1000_GIT_BRANCH", "TE1000_GIT_HEAD" })
                         text.Append(key).Append('=').Append(Environment.GetEnvironmentVariable(key)).Append('\n');
+                string resume = Environment.GetEnvironmentVariable("TE1000_RESUME_AUDIT");
+                if (!String.IsNullOrEmpty(resume)) text.Append("TE1000_RESUME_AUDIT=").Append(resume).Append('\n');
                 text.Append(EngineeringRoot.Fingerprint);
                 return ProjectSaveAudit.Hash(Encoding.UTF8.GetBytes(text.ToString()));
             }

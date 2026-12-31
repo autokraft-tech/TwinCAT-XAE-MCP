@@ -1319,6 +1319,7 @@ namespace Te1000Daemon
         {
             int expected = type == 610 || type == 612 ? 618 : type == 609 || type == 611 ? 604 :
                 type == 613 || type == 614 ? 611 : type == 654 || type == 655 ? 612 : 601;
+            if (type == 601 && path == tree && parent.PathName == tree && parent.ItemType == 600) return null;
             if (parent.PathName != path || parent.ItemType != expected)
                 throw new BridgeException("Wrong library object parent.");
             if (expected == 611 || expected == 612)

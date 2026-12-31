@@ -19,6 +19,7 @@ namespace Te1000Daemon
     {
         public static void Register(Dictionary<string, ActionHandler> h)
         {
+            h["project_library_info"] = ConfigureInfo;
             h["project_create_library"] = CreateEmptyLibrary;
             h["plc_project_create"] = Create;
             h["plc_project_open"] = Open;
@@ -29,6 +30,47 @@ namespace Te1000Daemon
             h["plc_project_plcopen_export"] = PlcOpenExport;
             h["plc_project_plcopen_import"] = PlcOpenImport;
             h["plc_project_save_as_library"] = SaveAsLibrary;
+        }
+
+        private static Json.JObj ConfigureInfo(ActionContext ctx)
+        {
+            GitCheckout.AssertPinned();
+            ctx.Session.AssertRecoveredSaved();
+            ctx.Session.AssertSaved();
+            if (!ctx.Session.LibrarySurface(ctx.Root).Bool("identityMatched"))
+                throw new BridgeException("ProjectInfo requires matching live and disk GUIDs.");
+            var item = (TCatSysManagerLib.ITcSmTreeItem)(object)ComHelpers.GetTreeItem(ctx.SysManager(), ctx.Root.Tree);
+            if (item.PathName != ctx.Root.Tree || item.ItemType != 600) throw new BridgeException("Invalid IEC project.");
+            var doc = ProjectSaveAudit.ParseSurface(item.ProduceXml(false));
+            var live = ProjectSaveAudit.ProjectInfo(doc);
+            if (ctx.Payload.Str("expectedHash") != live.Str("hash")) throw new BridgeException("Stale ProjectInfo.");
+            var target = ProjectSaveAudit.TargetInfo(ctx.Root.Id);
+            string request = ProjectSaveAudit.InfoRequest(doc, target);
+            bool preview = ctx.Payload.Str("action") == "preview";
+            bool changed = false;
+            foreach (var pair in target) if (live.Obj("fields").Str(pair.Key) != (string)pair.Value) changed = true;
+            if (!changed) throw new BridgeException("Identity already configured; no write required.");
+            var audit = ctx.Session.SaveAudit;
+            audit.AuthorizeInfo(live.Str("hash"), target, preview);
+            var result = new Json.JObj().Set("projectInfo", target).Set("projectInfoHash", live.Str("hash"));
+            if (preview) return result.Set("state", "preview");
+            try
+            {
+                GitCheckout.AssertPinned();
+                item.ConsumeXml(request);
+                ctx.Cache.Invalidate(ctx.Root.Tree);
+                var readback = ProjectSaveAudit.ProjectInfo(ProjectSaveAudit.ParseSurface(item.ProduceXml(false)));
+                foreach (var pair in target)
+                    if (readback.Obj("fields").Str(pair.Key) != (string)pair.Value)
+                        throw new BridgeException("ProjectInfo readback mismatch: " + pair.Key);
+                ctx.Session.AfterObjectWrite();
+                return result.Set("state", "pending").Set("verified", true).Set("projectInfoHash", readback.Str("hash"));
+            }
+            catch
+            {
+                audit.Block("ProjectInfo outcome requires inspection. Do not replay.");
+                throw;
+            }
         }
 
         private static Json.JObj CreateEmptyLibrary(ActionContext ctx)

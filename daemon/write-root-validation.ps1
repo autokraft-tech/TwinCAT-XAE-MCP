@@ -41,6 +41,7 @@ function Assert-XaeWriteRoot([string]$Root, [string]$PlcRoot, [string]$Solution,
         })
         if ($selected.Count -ne 1) { throw 'No unique writable library root.' }
         $PlcRoot = $selected[0].tree
+        if ($Root.Substring($PlcRoot.Length) -cmatch '^\^(ProjectInfo|POUs|DUTs|GVLs)\z') { return }
     }
     $prefix = $PlcRoot + '^'
     if (-not $Root.StartsWith($prefix, [StringComparison]::Ordinal) -or $Root.Split('^').Count -gt 64 -or $Root.Contains('_Libraries')) {

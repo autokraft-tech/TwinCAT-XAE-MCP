@@ -59,6 +59,7 @@ foreach ($key in @('TE1000_MCP_SOLUTION_PATH','TE1000_WRITE_SOLUTION_PATH','TE10
 if ($envMap.TE1000_GIT_WORKFLOW) {
     foreach ($key in @('TE1000_GIT_WORKFLOW','TE1000_GIT_CHECKOUT','TE1000_GIT_BRANCH','TE1000_GIT_HEAD')) { $policyText += $key + '=' + $envMap[$key] + "`n" }
 }
+if ($envMap.TE1000_RESUME_AUDIT) { $policyText += 'TE1000_RESUME_AUDIT=' + $envMap.TE1000_RESUME_AUDIT + "`n" }
 $policyText += $manifestPolicy
 $policyHash = Get-Sha $policyText
 $journalDir = Join-Path $env:LOCALAPPDATA ('NexPlcXaeMcp\save-audits\' + (Get-Sha ([IO.Path]::GetDirectoryName($solution).ToUpperInvariant())))
