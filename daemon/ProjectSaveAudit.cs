@@ -79,10 +79,22 @@ namespace Te1000Daemon
         internal Json.JObj PreviewLibrary(List<string> names)
         {
             AssertCanCloseOrCreate();
-            _creationTicket = CreationDigest(names, Snapshot());
-            return new Json.JObj().Set("previewHash", _creationTicket).Set("template", EmptyTemplate)
+            var snapshot = Snapshot();
+            _creationTicket = CreationDigest(names, snapshot);
+            var preview = new Json.JObj().Set("previewHash", _creationTicket).Set("template", EmptyTemplate)
                 .Set("existingRoots", new Json.JArr(names.Cast<object>())).Set("expectedFiles", LibraryFiles())
                 .Set("tree", _scope.Tree);
+            WarnCreation(preview, snapshot);
+            return preview;
+        }
+
+        private static void WarnCreation(Json.JObj preview, Dictionary<string, byte[]> snapshot)
+        {
+            preview["warning"] = "SaveAll may add solution configurations outside the creation scope. Review the solution baseline first.";
+            var projects = Xml(snapshot[ManagerFile]).Root.Element("Project").Element("Plc").Elements("Project");
+            if (projects.Where(p => (string)p.Attribute("Name") == "NexPlcLibraries")
+                .Elements("Instance").Any(i => String.IsNullOrWhiteSpace((string)i.Attribute("TmcHash"))))
+                preview["initialBuildWarning"] = "Original PLC instance has no TmcHash. SaveAll may rewrite protected task contexts. Review the original baseline before creating a library.";
         }
 
         internal void BeginLibrary(List<string> names, string hash)
@@ -140,8 +152,60 @@ namespace Te1000Daemon
                 added.Descendants().Any(e => e.Name.LocalName == "TaskPouOid" || e.Name.LocalName == "Mapping"))
                 throw new BridgeException("Invalid new PLC registration.");
             added.Remove();
-            if (!XNode.DeepEquals(manager, Xml(_before[ManagerFile])))
-                throw new BridgeException("Unrelated System Manager change.");
+            var baseline = Xml(_before[ManagerFile]);
+            const string solution = "NexPlcLibraries.sln";
+            if (_before.ContainsKey(solution) && after.ContainsKey(solution))
+                _report["solutionDelta"] = SolutionDelta(_before[solution], after[solution], id);
+            _report["managerDelta"] = ManagerDelta(baseline, manager);
+            if (!XNode.DeepEquals(manager, baseline))
+                throw new BridgeException("Protected System Manager change: " + _report.Str("managerDelta"));
+        }
+
+        // Diagnostics only. Never normalize the evidence or authorize a cross-root write.
+        internal static string SolutionDelta(byte[] before, byte[] after, Guid id)
+        {
+            if (before.SequenceEqual(after)) return "unchanged";
+            var utf8 = new UTF8Encoding(false, true);
+            string original = utf8.GetString(before);
+            string target = id.ToString("B").ToUpperInvariant();
+            const string header = "\tGlobalSection(ProjectConfigurationPlatforms) = postSolution";
+            string newline = original.Contains("\r\n") ? "\r\n" : "\n";
+            var lines = original.Split(new[] { newline }, StringSplitOptions.None).ToList();
+            int start = lines.IndexOf(header);
+            int end = start < 0 ? -1 : lines.IndexOf("\tEndGlobalSection", start + 1);
+            if (end < 0 || lines.LastIndexOf(header) != start || id == Guid.Empty ||
+                original.IndexOf(target, StringComparison.OrdinalIgnoreCase) >= 0) return "other";
+            const string prefix = "\t\t{81F5B621-B136-4E8B-92B1-FE268ED7C8BC}.";
+            var rows = lines.GetRange(start + 1, end - start - 1)
+                .Where(x => x.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+            if (rows.Length == 0 || rows.Distinct().Count() != rows.Length ||
+                rows.Any(x => !x.Contains(".ActiveCfg = ") && !x.Contains(".Build.0 = "))) return "other";
+            lines.InsertRange(end, rows.Select(x => "\t\t" + target + "." + x.Substring(prefix.Length)));
+            return utf8.GetBytes(String.Join(newline, lines)).SequenceEqual(after)
+                ? "new_root_configuration_copy" : "other";
+        }
+
+        internal static string ManagerDelta(XDocument baseline, XDocument candidate)
+        {
+            if (XNode.DeepEquals(baseline, candidate)) return "unchanged";
+            var copy = new XDocument(candidate);
+            Func<XDocument, XElement[]> instances = doc => doc.Root.Elements("Project").Elements("Plc")
+                .Elements("Project").Where(p => (string)p.Attribute("Name") == Order[0]).Elements("Instance").ToArray();
+            var oldItems = instances(baseline);
+            var newItems = instances(copy);
+            if (oldItems.Length != 1 || newItems.Length != 1) return "other";
+            var prior = oldItems[0];
+            var current = newItems[0];
+            foreach (string key in new[] { "TmcHash", "TmcPath" })
+                current.SetAttributeValue(key, (string)prior.Attribute(key));
+            if (XNode.DeepEquals(baseline, copy)) return "tmc_attributes_only";
+            foreach (string key in new[] { "Contexts", "TaskPouOids" })
+            {
+                if (current.Elements(key).Count() > 1 || prior.Elements(key).Count() > 1) return "other";
+                current.Elements(key).Remove();
+                current.Add(prior.Elements(key).Select(e => new XElement(e)));
+            }
+            return XNode.DeepEquals(baseline, copy) ? "task_binding_or_context" : "other";
         }
 
         private bool EqualManager(Dictionary<string, byte[]> after)
@@ -371,8 +435,8 @@ namespace Te1000Daemon
             var after = Snapshot(); bool unsafeChange;
             AssertUnblocked();
             _report["changes"] = Compare(after, out unsafeChange);
-            if (CreatingLibrary) CheckLibrary(after, false);
             _report["afterHashes"] = Hashes(after);
+            if (CreatingLibrary) CheckLibrary(after, false);
             if (unsafeChange)
             {
                 Block("Unexpected engineering change during PLC object operation; inspect project_save_audit before any further writes.");
@@ -420,7 +484,11 @@ namespace Te1000Daemon
             var preview = Changes().Set("expectedObjects", new Json.JArr(_expected.Cast<object>()))
                 .Set("expectedFolders", new Json.JArr(_folders.Cast<object>()))
                 .Set("hasEditBatch", _before != null).Set("warning", "File.SaveAll may change project metadata. Preview cannot predict COM save effects or guarantee transactional rollback.");
-            if (CreatingLibrary) preview["expectedFiles"] = LibraryFiles();
+            if (CreatingLibrary)
+            {
+                preview["expectedFiles"] = LibraryFiles();
+                WarnCreation(preview, snapshot);
+            }
             else if (OfflinePolicy.LibraryLayout)
             {
                 var xml = Xml(File.ReadAllBytes(Path.Combine(_root, PlcDirectory, PlcDirectory + ".plcproj")));
@@ -663,13 +731,17 @@ namespace Te1000Daemon
         {
             Begin();
             AssertUnchanged();
+            // A failed operation must never inherit the pre-save observation.
+            _report["afterHashes"] = null;
             _report["state"] = "executing"; _report["operation"] = operationName; Persist();
             try
             {
                 operation(); // Fixed save/build callbacks only; never caller-provided commands.
                 var after = Snapshot();
+                _report["afterHashes"] = Hashes(after);
                 bool unsafeChange;
                 var changes = Compare(after, out unsafeChange);
+                _report["changes"] = changes;
                 if (CreatingLibrary) CheckLibrary(after, true);
                 else if (OfflinePolicy.LibraryLayout && operationName == "File.SaveAll")
                 {
@@ -696,7 +768,6 @@ namespace Te1000Daemon
                     if (ids.Count != 0) unsafeChange = true;
                 }
                 AssertUnblocked();
-                _report["changes"] = changes; _report["afterHashes"] = Hashes(after);
                 _report["gitDiffAfter"] = Git("diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--", ".");
                 _report["saved"] = operationName == "File.SaveAll"; _report["safe"] = !unsafeChange;
                 _report["state"] = unsafeChange ? "blocked" : "completed_and_audited";
