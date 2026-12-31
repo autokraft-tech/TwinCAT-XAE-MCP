@@ -218,7 +218,7 @@ namespace Te1000Daemon
                         var scoped = new Json.JObj();
                         foreach (string key in new[] { "rootId", "head", "state", "operation", "safe", "saved", "blocked",
                             "recovered", "expectedObjects", "expectedFolders", "hasEditBatch", "warning", "initialBuildWarning",
-                            "previewHash", "template", "expectedFiles", "projectGuid", "existingRoots", "tree" })
+                            "previewHash", "template", "expectedFiles", "projectGuid", "existingRoots", "tree", "solutionDelta", "managerDelta" })
                             if (data.Has(key)) scoped[key] = data[key];
                         foreach (string key in new[] { "hashes", "beforeHashes", "afterHashes" })
                         {

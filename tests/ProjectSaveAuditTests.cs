@@ -81,7 +81,7 @@ internal static class ProjectSaveAuditTests
             Func<string, string, string> file = (n, g) => "<Project><PropertyGroup><Name>" + n +
                 "</Name><ProjectGuid>" + g + "</ProjectGuid></PropertyGroup></Project>";
             string manager = "<TcSmProject><Project ProjectGUID='10000000-0000-0000-0000-000000000003'><Plc>" +
-                entry(old, oldId) + "</Plc></Project></TcSmProject>";
+                (scenario == "tmc" ? entry(old, oldId).Replace("/>", "><Instance/></Project>") : entry(old, oldId)) + "</Plc></Project></TcSmProject>";
             Directory.CreateDirectory(Path.Combine(_dir, old));
             OfflinePolicy.SolutionPath = Path.Combine(_dir, old + ".sln");
             Write(old + ".sln", "offline fixture");
@@ -94,7 +94,9 @@ internal static class ProjectSaveAuditTests
             audit.Bind(scope, "project_create_library", "fixture");
             var names = new System.Collections.Generic.List<string> { old };
             Reject(() => audit.PreviewLibrary(new System.Collections.Generic.List<string>()), "missing original root");
-            string hash = audit.PreviewLibrary(names).Str("previewHash");
+            var preview = audit.PreviewLibrary(names);
+            Check(preview.Has("initialBuildWarning") == (scenario == "tmc") && preview.Has("warning"), "warn before creation");
+            string hash = preview.Str("previewHash");
             Reject(() => audit.BeginLibrary(names, "wrong"), "wrong ticket");
             Reject(() => audit.BeginLibrary(names, hash), "replayed ticket");
             hash = audit.PreviewLibrary(names).Str("previewHash");
@@ -106,6 +108,7 @@ internal static class ProjectSaveAuditTests
                 if (scenario == "compile") body = body.Replace("</Project>", "<Compile Include='MAIN'/></Project>");
                 Write(name + "/" + name + ".plcproj", body);
                 string updated = manager.Replace("</Plc>", entry(name, id) + "</Plc>");
+                if (scenario == "tmc") updated = updated.Replace("<Instance/>", "<Instance TmcHash='new'/>");
                 if (scenario == "shared") updated = updated.Replace("<Plc>", "<Task/><Plc>");
                 Write(old + ".tsproj", updated);
             };
@@ -123,6 +126,11 @@ internal static class ProjectSaveAuditTests
             {
                 Reject(() => audit.Save(write), "invalid create " + scenario);
                 Check(audit.Report().Bool("blocked"), "locked after " + scenario);
+                var report = audit.Report();
+                Check(report.Obj("afterHashes").Str(old + ".tsproj") != report.Obj("beforeHashes").Str(old + ".tsproj"),
+                    "blocked save must report post-save manager hash " + scenario);
+                Check(report.Obj("afterHashes").Str(Path.Combine(name, name + ".plcproj")) != null,
+                    "blocked save must include new project " + scenario);
             }
         }
         finally { Cleanup(); }
@@ -130,11 +138,31 @@ internal static class ProjectSaveAuditTests
 
     private static int Tests()
     {
+        var rootGuid = Guid.Parse("10000000-0000-0000-0000-000000000002");
+        const string row = "\t\t{81F5B621-B136-4E8B-92B1-FE268ED7C8BC}.Debug|x64.ActiveCfg = Debug|x64\r\n";
+        const string header = "\tGlobalSection(ProjectConfigurationPlatforms) = postSolution\r\n";
+        const string end = "\tEndGlobalSection\r\n";
+        var bytes = System.Text.Encoding.UTF8;
+        var before = bytes.GetBytes(header + row + end);
+        var added = row.Replace("{81F5B621-B136-4E8B-92B1-FE268ED7C8BC}", rootGuid.ToString("B"));
+        Check(ProjectSaveAudit.SolutionDelta(before, bytes.GetBytes(header + row + added + end), rootGuid)
+            == "new_root_configuration_copy", "exact copied configuration");
+        foreach (var other in new[] { added + added, added.Replace("Debug", "Release"), row })
+            Check(ProjectSaveAudit.SolutionDelta(before, bytes.GetBytes(header + row + other + end), rootGuid)
+                == "other", "reject extra or changed configuration");
+        Func<string, System.Xml.Linq.XDocument> doc = body => System.Xml.Linq.XDocument.Parse(
+            "<M><Project><Plc><Project Name='NexPlcLibraries'><Instance " + body + "</Instance></Project></Plc></Project></M>");
+        var original = doc("><Contexts/>");
+        Check(ProjectSaveAudit.ManagerDelta(original, doc("TmcHash='new'><Contexts/>")) == "tmc_attributes_only", "TMC delta");
+        Check(ProjectSaveAudit.ManagerDelta(original, doc("TmcPath='p'><Contexts><Context/></Contexts><TaskPouOids/>"))
+            == "task_binding_or_context", "task delta");
+        Check(ProjectSaveAudit.ManagerDelta(original, doc("Id='changed'><Contexts/>")) == "other", "protected identity");
+
         Environment.SetEnvironmentVariable("TE1000_ROOT_MANIFEST",
             "{\"version\":2,\"roots\":[{\"rootId\":\"NexPlc_Core\",\"manager\":\"NexPlcLibraries\"," +
             "\"tree\":\"TIPC^NexPlc_Core^CoreProject\",\"project\":\"NexPlc_Core/NexPlc_Core.plcproj\"," +
             "\"configuration\":\"Debug\",\"platform\":\"x64\",\"actions\":[\"read\",\"create\"]}]}");
-        foreach (string scenario in new[] { "normal", "early", "reuse", "shared", "compile" })
+        foreach (string scenario in new[] { "normal", "early", "reuse", "shared", "compile", "tmc" })
             LibraryCreation(scenario);
         Run(audit => {
             Environment.SetEnvironmentVariable("TE1000_GIT_WORKFLOW", "single-checkout");
