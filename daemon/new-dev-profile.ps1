@@ -8,6 +8,7 @@ param(
     [int[]]$WriteTypes = @(604),
     [switch]$Library,
     [string]$AuthorizedBranch,
+    [string]$ResumeAudit,
     [string]$RootManifest
 )
 $ErrorActionPreference = 'Stop'
@@ -37,7 +38,29 @@ if ($Library) {
 }
 if (-not (Test-Path -LiteralPath $solution)) { throw 'Expected NexPlc solution missing.' }
 $gitState = & git -C $Worktree status --porcelain=v1 --untracked-files=all
-if ($LASTEXITCODE -ne 0 -or $gitState) { throw 'New task requires a clean worktree. Preserve existing changes.' }
+if ($LASTEXITCODE -ne 0) { throw 'Cannot verify checkout.' }
+if ($ResumeAudit) {
+    if (!$Library -or !$singleCheckout -or !$RootManifest -or $ResumeAudit -cnotmatch '^[0-9a-f]{64}:[0-9a-f]{64}\z') {
+        throw 'Expected pinned library policy and baseline SHA-256.'
+    }
+    $entry = (ConvertFrom-Json -InputObject $RootManifest).roots
+    if ($entry.Count -ne 1 -or $entry[0].actions -ccontains 'create') { throw 'Resume only the existing audited root.' }
+    $key = [Security.Cryptography.SHA256]::Create()
+    try { $repo = [BitConverter]::ToString($key.ComputeHash([Text.Encoding]::UTF8.GetBytes($Worktree.ToUpperInvariant()))).Replace('-','').ToLowerInvariant() }
+    finally { $key.Dispose() }
+    $source,$digest = $ResumeAudit.Split(':')
+    $history = Join-Path $env:LOCALAPPDATA "NexPlcXaeMcp\save-audits\$repo"
+    $file = Join-Path $history "sessions\$source\baseline.json"
+    if ((Get-FileHash -LiteralPath $file).Hash -ne $digest -or
+        @(Get-ChildItem -LiteralPath $history -Recurse -Filter pending.json -File).Count) { throw 'Invalid or pending source baseline.' }
+    $base = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($base.policyHash -cne $source -or $base.gitHead.Trim() -cne $gitIdentity.head -or $base.solution -ne $solution -or
+        (Split-Path -Parent $base.archive) -ne (Split-Path -Parent $file) -or
+        (Get-FileHash -LiteralPath $base.archive).Hash -ne $base.archiveHash) { throw 'Source archive mismatch.' }
+    $audit = Get-Content -LiteralPath $base.archive -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (!$audit.saved -or !$audit.safe -or $audit.rootId -cne $entry[0].rootId -or $audit.tree -cne $entry[0].tree -or
+        $audit.state -cne 'completed_and_audited') { throw 'Unverified predecessor.' }
+} elseif ($gitState) { throw 'New task requires a clean worktree. Preserve existing changes.' }
 if ($TaskName -notmatch '^NexPlcXae-Dev-[A-Za-z0-9_-]+$' -or $Pipe -notmatch '^nexplc-p4-dev-[A-Za-z0-9_-]+$') { throw 'Invalid Dev task/pipe name.' }
 # Unicode is expressed as codepoints so Windows PowerShell 5 can read this script without a BOM.
 $plcRoot = 'TIPC^MainPLC^MainPLC' + [char]0x9879 + [char]0x76EE
@@ -72,6 +95,7 @@ $profileData = [ordered]@{
         TE1000_DAEMON_LOG=([IO.Path]::ChangeExtension($Profile, '.daemon.log'))
     }
 }
+if ($ResumeAudit) { $profileData.env.TE1000_RESUME_AUDIT = $ResumeAudit }
 if ($RootManifest) { $profileData.env.TE1000_ROOT_MANIFEST = $RootManifest }
 $parent = Split-Path -Parent $Profile
 if ($singleCheckout) {

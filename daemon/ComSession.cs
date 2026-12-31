@@ -57,7 +57,7 @@ namespace Te1000Daemon
             foreach (dynamic project in _dte.Solution.Projects)
                 if (!Path.GetFullPath((string)project.FullName).StartsWith(root, StringComparison.OrdinalIgnoreCase))
                     throw new BridgeException("SaveAll scope contains a project outside the pinned solution directory.");
-            if (!SaveAudit.CreatingLibrary) AssertSaved();
+            if (!SaveAudit.CreatingLibrary && !SaveAudit.EditingInfo) AssertSaved();
             else
             {
                 foreach (dynamic document in _dte.Documents)
@@ -71,7 +71,7 @@ namespace Te1000Daemon
                 GitCheckout.AssertPinned();
                 _dte.ExecuteCommand("File.SaveAll");
                 GitCheckout.AssertPinned();
-                if (SaveAudit.CreatingLibrary) AssertSaved();
+                if (SaveAudit.CreatingLibrary || SaveAudit.EditingInfo) AssertSaved();
             });
         }
         internal void AssertRecoveredSaved()
@@ -170,6 +170,29 @@ namespace Te1000Daemon
             return string.Join("|", _xaePid, _xaeStartTicks, _openCount, manager, branch, head, LifecycleIdentity.PolicyHash);
         }
 
+        // Only the already-open pinned project is eligible. Never invoke a property setter during inspection.
+        internal Json.JObj LibrarySurface(EngineeringRoot root)
+        {
+            var result = new Json.JObj();
+            string project = root.ProjectPath(OfflinePolicy.SolutionPath);
+            result["disk"] = ProjectSaveAudit.ReadLibraryFields(project);
+            foreach (string path in new[] { "TIPC^" + root.Id, root.Tree })
+            {
+                var item = (TCatSysManagerLib.ITcSmTreeItem)_sysManager.LookupTreeItem(path);
+                if (item.PathName != path) throw new BridgeException("PLC metadata path mismatch.");
+                var doc = ProjectSaveAudit.ParseSurface(item.ProduceXml(false));
+                if (path == root.Tree) result["live"] = ProjectSaveAudit.ProjectInfo(doc);
+                else result["liveProjectGuid"] = (string)doc.Root.Element("PlcProjectDef").Element("ProjectGUID");
+            }
+            Guid live, disk;
+            var diskFields = result.Obj("disk").Obj("fields");
+            result["identityMatched"] = Guid.TryParse(result.Str("liveProjectGuid"), out live) &&
+                Guid.TryParse(diskFields.Str("ProjectGuid"), out disk) && live != Guid.Empty && live == disk &&
+                diskFields.Str("Name") == root.Id;
+            result["target"] = ProjectSaveAudit.TargetInfo(root.Id);
+            return result;
+        }
+
         internal static string CompanyEdge(string owner, string target)
         {
             if (target == null || !target.StartsWith("NexPlc_", StringComparison.OrdinalIgnoreCase)) return "unknown";
@@ -266,8 +289,19 @@ namespace Te1000Daemon
                         case "projects":
                             if (!VerifyNestedProject(root)) { _sessionRef = null; return stale; }
                             fields["projectGuid"] = Evidence.Unknown(time);
+                            if (_owned && root.Manager == "NexPlcLibraries" && GitCheckout.SingleCheckout)
+                            {
+                                try
+                                {
+                                    var surface = LibrarySurface(root);
+                                    result["librarySurface"] = surface;
+                                    if (surface.Bool("identityMatched"))
+                                        fields["projectGuid"] = Observation(surface.Str("liveProjectGuid"), "PlcProjectDef.ProjectGUID + plcproj", time);
+                                }
+                                catch (Exception) { result["librarySurface"] = null; }
+                            }
                             result["projects"] = new Json.JArr { Observation(root.Tree, "System Manager.PathName", time) };
-                            result["reason"] = "Project GUID and compiler identity unverified";
+                            result["reason"] = fields.Obj("projectGuid")["value"] == null ? "Project GUID and compiler identity unverified" : "Compiler identity unverified";
                             break;
                         case "references":
                         case "dependencies":

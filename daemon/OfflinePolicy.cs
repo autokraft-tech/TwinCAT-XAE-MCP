@@ -35,7 +35,7 @@ namespace Te1000Daemon
             "xae_solution_build", "twincat_lookup_tree_item", "twincat_list_children",
             "plc_pou_tree", "plc_pou_get_decl", "plc_pou_get_impl", "plc_pou_create",
             "plc_pou_set_decl", "plc_pou_set_impl",
-            "project_create_library", "project_changes", "project_save_preview", "project_save_audit", "project_save", "plc_library_list_references", "plc_project_save_as_library"
+            "project_library_info", "project_create_library", "project_changes", "project_save_preview", "project_save_audit", "project_save", "plc_library_list_references", "plc_project_save_as_library"
         };
 
         public static bool SamePath(string a, string b)
@@ -82,7 +82,7 @@ namespace Te1000Daemon
         {
             if (!EngineeringRoot.Enabled)
             {
-                if (action == "project_create_library") throw new BridgeException("Creation requires a manifest.");
+                if (action == "project_create_library" || action == "project_library_info") throw new BridgeException("Library operation requires a manifest.");
                 if (p.Has("rootId")) throw new BridgeException("Root selection unsupported by this profile.");
                 return null;
             }
@@ -93,6 +93,7 @@ namespace Te1000Daemon
             if (action.StartsWith("project_", StringComparison.Ordinal))
             {
                 var target = EngineeringRoot.Require(p["rootId"] as string, "read");
+                if (action == "project_library_info") return EngineeringRoot.Require(target.Id, "write");
                 if (target.CreationOnly) return target;
                 if (action == "project_create_library") throw new BridgeException("Explicit create right required.");
             }
@@ -122,6 +123,19 @@ namespace Te1000Daemon
                 if (selected.CreationOnly && (!LibraryLayout || !GitCheckout.SingleCheckout ||
                     WriteRoots.Length != 1 || WriteRoots[0] != "TIPC^" + selected.Id))
                     throw new BridgeException("Exact startup project authorization required.");
+                if (action == "project_library_info")
+                {
+                    if (!LibraryLayout || !GitCheckout.SingleCheckout || selected.Manager != "NexPlcLibraries" ||
+                        Array.IndexOf(WriteRoots, tree + "^ProjectInfo") < 0 ||
+                        !Regex.IsMatch(p["expectedHash"] as string ?? "", @"^[a-f0-9]{64}\z") ||
+                        (p.Str("action") != "preview" && p.Str("action") != "apply"))
+                        throw new BridgeException("Exact ProjectInfo target, expectedHash and operation required.");
+                    if (p.Has("progId") && p["progId"] as string != ProgId)
+                        throw new BridgeException("Invalid metadata ProgID.");
+                    foreach (string key in p.Keys)
+                        if (Array.IndexOf(new[] { "action", "expectedHash", "rootId", "expectedSolutionPath", "progId" }, key) < 0)
+                            throw new BridgeException("Unexpected metadata parameter.");
+                }
                 if (action == "project_create_library")
                 {
                     foreach (var field in p.Keys)
@@ -182,8 +196,10 @@ namespace Te1000Daemon
                 if (selected == null) AssertWritePath(path ?? "");
                 else
                 {
+                    bool topFolder = action == "plc_pou_create" && p.Int("subType") == 601 &&
+                        p.Str("parent") == tree && Array.IndexOf(new[] { "POUs", "DUTs", "GVLs" }, p.Str("name")) >= 0;
                     if (!LibraryLayout || Array.IndexOf(WriteRoots, path) < 0 ||
-                        !Regex.IsMatch(path ?? "", "^" + Regex.Escape(tree) + @"\^(POUs|DUTs|GVLs)(\^[A-Za-z_][A-Za-z_0-9]*)+\z"))
+                        !topFolder && !Regex.IsMatch(path ?? "", "^" + Regex.Escape(tree) + @"\^(POUs|DUTs|GVLs)(\^[A-Za-z_][A-Za-z_0-9]*)+\z"))
                         throw new BridgeException("Exact library object authorization required.");
                 }
             }

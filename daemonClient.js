@@ -256,6 +256,7 @@ const manifest = process.env.TE1000_ROOT_MANIFEST && parseManifest(process.env.T
 function policyHash() {
   const keys = ["TE1000_MCP_SOLUTION_PATH", "TE1000_WRITE_SOLUTION_PATH", "TE1000_WRITE_ROOTS", "TE1000_PLC_WRITE_TYPES", "TE1000_SESSION_MODE", "TE1000_PROGID", "TE1000_XAE_VERSION", "TE1000_PROJECT_NAME", "TE1000_PLC_ROOT"];
   if (process.env.TE1000_GIT_WORKFLOW) keys.push("TE1000_GIT_WORKFLOW", "TE1000_GIT_CHECKOUT", "TE1000_GIT_BRANCH", "TE1000_GIT_HEAD");
+  if (process.env.TE1000_RESUME_AUDIT) keys.push("TE1000_RESUME_AUDIT");
   let input = keys.map(key => key + "=" + (process.env[key] || "") + "\n").join("");
   if (manifest) {
     const rows = [...manifest.values()].map(r => [r.rootId, r.manager, r.tree, r.project, r.configuration,

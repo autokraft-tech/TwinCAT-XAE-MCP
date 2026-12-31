@@ -140,10 +140,39 @@ const server = {
   registerTool: (name, config, handler) => registrations.push([name, config, handler]),
 };
 if (manifestEnabled) {
+  if (process.env.TE1000_PROJECT_NAME === "NexPlcLibraries") {
+    server.registerTool("library_capabilities", offlineSchemas.library_capabilities, async ({ rootId }) => {
+      const root = JSON.parse(process.env.TE1000_ROOT_MANIFEST).roots.find(r => r.rootId === rootId);
+      if (!root) throw new Error("Unauthorized root");
+      const exact = (process.env.TE1000_WRITE_ROOTS || "").split(";").filter(p => p.startsWith(root.tree + "^"));
+      const writes = root.actions.includes("write") && !!process.env.TE1000_WRITE_SOLUTION_PATH;
+      return text(JSON.stringify({
+        rootId, tree: root.tree, configuredBuild: process.env.TE1000_XAE_VERSION, actions: root.actions,
+        source: "startup profile only; verify xae_probe READY and xae_inspect projects before use",
+        metadata: { read: "xae_inspect(section=projects).librarySurface", method: "ITcSmTreeItem.ProduceXml(false)",
+          write: writes && exact.includes(root.tree + "^ProjectInfo") ? "project_library_info preview then apply with live.hash" : null,
+          fields: ["Company","Title","Version","DefaultNamespace","Author","Description"],
+          unsupported: ["LibraryCategoryIds","ForceQualifiedOnly","GenerateLibraryInfo","Released","Placeholder","CompilerVersion"] },
+        members: { tool: writes ? "plc_pou" : null, exactPaths: writes ? exact.filter(p => p !== root.tree + "^ProjectInfo") : [],
+          types: writes ? process.env.TE1000_PLC_WRITE_TYPES.split(";") : [],
+          method: "create with expectedHash=absent, folder 601 then function 603 with language=1 and returnType. Read before content-hash edits." },
+        save: ["project_changes","project_save_preview","project_save","project_save_audit"],
+        build: root.actions.includes("build") ? "xae_build(action=build); require complete events, independentBuildVerified and diagnostics" : null,
+        references: "plc_library(action=list_references) gives direct references only",
+        recovery: "Never retry ambiguous writes. Verify closed lease and completed audit before a same-root profile handoff."
+      }));
+    });
+  }
   if (process.env.TE1000_PROJECT_NAME === "NexPlcLibraries" &&
       JSON.parse(process.env.TE1000_ROOT_MANIFEST).roots.some(r => r.actions.includes("create"))) {
     server.registerTool("project_create_library", offlineSchemas.project_create_library,
       async params => textResult(await bridgeCall("project_create_library", params)));
+  }
+  if (process.env.TE1000_PROJECT_NAME === "NexPlcLibraries" &&
+      JSON.parse(process.env.TE1000_ROOT_MANIFEST).roots.some(r => r.actions.includes("write") &&
+        (process.env.TE1000_WRITE_ROOTS || "").split(";").includes(r.tree + "^ProjectInfo"))) {
+    server.registerTool("project_library_info", offlineSchemas.project_library_info,
+      async params => textResult(await bridgeCall("project_library_info", params)));
   }
   for (const name of ["xae_probe", "xae_inspect"]) {
     server.registerTool(name, offlineSchemas[name], async params =>

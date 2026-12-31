@@ -164,6 +164,32 @@ internal static class ProjectSaveAuditTests
 
     private static int Tests()
     {
+        foreach (var name in new[] { "Core", "Components", "Process", "Simulation" })
+        {
+            var target = ProjectSaveAudit.TargetInfo("NexPlc_" + name);
+            Check(target.Str("Title") == "NexPlc " + name && target.Str("Company") == "autokraft" &&
+                target.Str("Author") == "autokraft" && target.Str("Version") == "0.1.0.0", "fixed library information");
+            const string fields = "<Company/><Title/><Version/><DefaultNamespace/><Author/><Description/>";
+            const string source = "<TreeItem><IECProjectDef><ProjectInfo>" + fields +
+                "<Released>false</Released></ProjectInfo><OnlineSettings><LoginCmd/></OnlineSettings></IECProjectDef></TreeItem>";
+            var request = ProjectSaveAudit.InfoRequest(ProjectSaveAudit.ParseSurface(source), target);
+            Check(!request.Contains("Released") && !request.Contains("LoginCmd") && request.Contains(target.Str("DefaultNamespace")),
+                "only selected metadata leaves");
+            Reject(() => ProjectSaveAudit.InfoRequest(ProjectSaveAudit.ParseSurface(source.Replace("<Company/>",
+                "<Company>different</Company>")), target), "never overwrite foreign identity");
+            var baseline = "<Project><PropertyGroup><Name>fixture</Name></PropertyGroup></Project>";
+            string values = "";
+            foreach (var pair in target)
+                values += new System.Xml.Linq.XElement(pair.Key == "Version" ? "ProjectVersion" : pair.Key, pair.Value).ToString();
+            var candidate = baseline.Replace("</PropertyGroup>", values + "</PropertyGroup>");
+            Check(ProjectSaveAudit.MatchInfoDelta(ProjectSaveAudit.ParseSurface(baseline),
+                ProjectSaveAudit.ParseSurface(candidate), target), "exact metadata");
+            foreach (var drift in new[] { candidate.Replace("fixture", "other"), candidate.Replace("0.1.0.0", "0.2.0.0"),
+                candidate.Replace("<Name>", "<Company>extra</Company><Name>") })
+                Check(!ProjectSaveAudit.MatchInfoDelta(ProjectSaveAudit.ParseSurface(baseline),
+                    ProjectSaveAudit.ParseSurface(drift), target), "unexpected field change");
+        }
+        Reject(() => ProjectSaveAudit.TargetInfo("MainPLC"), "protected application");
         var rootGuid = Guid.Parse("10000000-0000-0000-0000-000000000002");
         const string row = "\t\t{81F5B621-B136-4E8B-92B1-FE268ED7C8BC}.Debug|x64.ActiveCfg = Debug|x64\r\n";
         const string header = "\tGlobalSection(ProjectConfigurationPlatforms) = postSolution\r\n";

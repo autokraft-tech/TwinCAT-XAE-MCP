@@ -81,4 +81,13 @@ offlineSchemas.project_create_library = {
   }).strict().refine(p => (p.action === "create") === (p.previewHash !== undefined)),
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 };
+offlineSchemas.library_capabilities = {
+  description: "Read this NexPlc root's pinned permissions, supported methods, parameter sequence and evidence gaps without connecting to XAE.",
+  inputSchema: z.object({rootId}).strict(), annotations: read,
+};
+offlineSchemas.project_library_info = {
+  description: "Preview/apply fixed NexPlc identity on an explicitly authorized ProjectInfo target. Use xae_inspect projects live.hash. Preview before apply. Verify readback and save audit. No arbitrary XML or implicit save.",
+  inputSchema: z.object({rootId, action: z.enum(["preview", "apply"]), expectedHash: z.string().regex(/^[a-f0-9]{64}$/).length(64)}).strict(),
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+};
 module.exports = { offlineSchemas };
