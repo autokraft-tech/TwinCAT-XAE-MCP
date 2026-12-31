@@ -12,10 +12,12 @@ function Get-XaeManifestPolicy([string]$Json, [string]$Solution, [switch]$SkipFi
             $r.configuration -cnotmatch '^[A-Za-z0-9_(). -]+\z' -or $r.platform -cnotmatch '^[A-Za-z0-9_(). -]+\z') { throw 'Invalid library root.' }
         $seen[$id] = $true
         [string[]]$rights = $r.actions
-        if ($rights -cnotcontains 'read' -or @($rights | Where-Object { $_ -cnotin @('read','write','build','export','create') }).Count -or
+        if ($rights -cnotcontains 'read' -or @($rights | Where-Object { $_ -cnotin @('read','write','build','export','create','generated') }).Count -or
             @($rights | Select-Object -Unique).Count -ne $rights.Count) { throw 'Invalid root actions.' }
+        $generated = $rights -ccontains 'generated'
+        if ($generated -and $rights -cnotcontains 'create') { throw 'Generated metadata requires creation.' }
         if ($rights -ccontains 'create') {
-            if ($doc.roots.Count -ne 1 -or $rights.Count -ne 2) { throw 'Creation requires exactly one read/create root.' }
+            if ($doc.roots.Count -ne 1 -or $rights.Count -ne (2 + [int]$generated)) { throw 'Creation requires exactly one read/create root.' }
         } elseif (-not $SkipFiles) {
             $file = Join-Path (Split-Path -Parent $Solution) $r.project
             foreach ($path in @($file, (Split-Path -Parent $file))) {

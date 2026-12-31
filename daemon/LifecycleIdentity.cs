@@ -21,6 +21,7 @@ namespace Te1000Daemon
         public static bool Valid { get { return Enabled && roots.Count > 0; } }
         internal static IEnumerable<EngineeringRoot> All { get { return roots.Values; } }
 
+        public bool GeneratedMetadata { get { return rights.Contains("generated"); } }
         public bool CreationOnly { get { return rights.Contains("create"); } }
         private EngineeringRoot(Json.JObj row)
         {
@@ -40,10 +41,10 @@ namespace Te1000Daemon
             foreach (object value in row.Arr("actions"))
             {
                 string action = value as string;
-                if ((action != "read" && action != "write" && action != "build" && action != "export" && action != "create") ||
+                if ((action != "read" && action != "write" && action != "build" && action != "export" && action != "create" && action != "generated") ||
                     !rights.Add(action)) throw new FormatException();
             }
-            if (!rights.Contains("read") || (Id == "MainPLC" && rights.Count != 1)) throw new FormatException();
+            if ((GeneratedMetadata && !CreationOnly) || !rights.Contains("read") || (Id == "MainPLC" && rights.Count != 1)) throw new FormatException();
         }
 
         static EngineeringRoot()
@@ -62,7 +63,7 @@ namespace Te1000Daemon
                 {
                     var root = new EngineeringRoot(row);
                     if (root.CreationOnly && (doc.Arr("roots").Count != 1 || root.Manager != "NexPlcLibraries" ||
-                        root.rights.Count != 2)) throw new FormatException();
+                        root.rights.Count != (root.GeneratedMetadata ? 3 : 2))) throw new FormatException();
                     if (manager != null && root.Manager != manager) throw new FormatException();
                     manager = root.Manager;
                     roots.Add(root.Id, root);

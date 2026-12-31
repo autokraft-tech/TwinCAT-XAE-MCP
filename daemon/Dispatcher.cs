@@ -227,7 +227,8 @@ namespace Te1000Daemon
                             var files = new Json.JObj();
                             foreach (var pair in hashes)
                                 if (pair.Key.StartsWith(ctx.Root.Id + System.IO.Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
-                                    (ctx.Root.CreationOnly && pair.Key == "NexPlcLibraries.tsproj"))
+                                    (ctx.Root.CreationOnly && pair.Key == "NexPlcLibraries.tsproj") ||
+                                    (ctx.Root.GeneratedMetadata && pair.Key == "NexPlcLibraries.sln"))
                                     files[pair.Key] = pair.Value;
                             scoped[key] = files;
                         }

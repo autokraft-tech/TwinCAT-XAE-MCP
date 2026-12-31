@@ -7,3 +7,5 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $testExe) | Out-Nu
 if ($LASTEXITCODE -ne 0) { throw 'Save audit test compilation failed.' }
 & $testExe
 if ($LASTEXITCODE -ne 0) { throw 'Save audit tests failed.' }
+& $testExe generated
+if ($LASTEXITCODE -ne 0) { throw 'Generated metadata tests failed.' }
