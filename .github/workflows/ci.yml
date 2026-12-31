@@ -19,6 +19,9 @@ jobs:
       - name: Exercise recovery with no XAE or daemon running
         shell: powershell
         run: ./tests/dev-recovery.test.ps1
+      - name: Verify historical creation disposition
+        shell: powershell
+        run: ./tests/creation-recovery.test.ps1
       - name: Exercise save audit and empty library creation
         shell: powershell
         run: ./daemon/test-save-audit.ps1
