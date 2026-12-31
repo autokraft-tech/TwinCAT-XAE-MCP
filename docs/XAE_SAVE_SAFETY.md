@@ -73,3 +73,11 @@ Ordinary temporary reports, build output and disposable task data are not source
 4. 核对回执、原始 SHA-256 和归档路径。中途失败或结果未知须停机保留所有文件，禁止自动重试或手动清锁。回执包含本机路径和摘要，不提交。若存在其他阻断，仍须独立解决。新开发须使用新的独立授权及新策略，不复用旧 Profile。
 
 预览涵盖 checkout 内除 .git 外的普通文件，包含被 Git 忽略的产物，拒绝链接。审批到执行期间禁止并行修改。该指纹依赖本机文件权限和人工核验，不提供防篡改签名或断电事务。运行离线测试前应先关闭 XAE 和守护进程，测试使用合成数据及独立临时状态目录。
+
+### Historical Core creation rejection
+
+Use `resolve-dev-save.ps1 -Checkout <primary> -InspectCreation` to compare the live owned lease, pending journal, Git identity, original files and new Core GUID. This is read-only. The pre-save hashes in this legacy report do not establish the final disk state.
+
+Only the legacy Empty PLC Template rejection raised after SaveAll during protected manager validation qualifies. Pending, executing, unknown, unrelated and already terminal records do not qualify. Keep the original process, lease and journal intact until the owner verifies saved state and completes normal shutdown. If the installed lifecycle refuses shutdown, stop and escalate to the session owner. Never force termination or edit the evidence.
+
+After normal offline handoff, run `resolve-dev-save.ps1 -Checkout <primary> -AbandonCreation` without approval. Review the complete diff, GUID, current hashes and recovery baseline independently. Only an explicitly reviewed digest may be supplied with `-AbandonCreation -Approval <review> -Reason <decision>`. The tool checks the exclusive mutex, idle environment and evidence again before archiving the lease and journal. A receipt records abandonment only. It does not accept the saved files, create a baseline, restore the checkout, or authorize a build. Any change requires a fresh review. Preserve incomplete receipts for investigation.

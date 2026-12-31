@@ -4,6 +4,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Checkout,
     [string]$Approval,
+    [switch]$InspectCreation,
+    [switch]$AbandonCreation,
     [string]$Reason
 )
 $ErrorActionPreference = 'Stop'
@@ -40,8 +42,97 @@ function Assert-Offline {
         throw 'Close all XAE and daemon processes normally before disposition.'
     }
 }
+function Get-CreationReview {
+    $git = Get-XaeGitIdentity $Checkout
+    if ($git.common -ne (Join-Path $Checkout '.git') -or $git.branch -cnotmatch '^(feature|fix)/.+$') {
+        throw 'Primary feature or fix checkout required.'
+    }
+    Assert-PlainPath $lease
+    Assert-PlainPath $history
+    $fields = [IO.File]::ReadAllLines($lease)
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    if ($fields.Count -ne 7 -or $fields[6] -cne 'owned' -or $fields[5] -cne $solution -or
+        $fields[4] -cnotmatch '^nexplc-p4-dev-[A-Za-z0-9_-]+$' -or $fields[3] -ne $sid -or
+        $session -eq 0 -or $fields[2] -ne [string]$session -or [int]$fields[0] -le 0 -or
+        [long]$fields[1] -le 0) { throw 'Invalid creation lease.' }
+    $owners = @([Diagnostics.Process]::GetProcesses() | Where-Object { $_.Id -eq [int]$fields[0] })
+    if ($InspectCreation) {
+        if ($owners.Count -ne 1 -or $owners[0].StartTime.ToUniversalTime().Ticks -ne [long]$fields[1] -or
+            $owners[0].SessionId -ne $session -or $owners[0].ProcessName -notin @('TcXaeShell','TcXaeShell64','devenv')) {
+            throw 'Live lease mismatch.'
+        }
+    } elseif ($owners.Count) { throw 'Lease process still present.' }
+    $pendingFiles = @(Get-PlainFiles $history | Where-Object Name -eq 'pending.json')
+    if ($pendingFiles.Count -ne 1) { throw 'One pending journal required.' }
+    $file = $pendingFiles[0]
+    $policy = $file.Directory.Name
+    if ($file.Directory.Parent.FullName -ne (Join-Path $history 'sessions') -or $policy -cnotmatch '^[0-9a-f]{64}$' -or
+        [long]$fields[1] -gt $file.LastWriteTimeUtc.Ticks -or [IO.File]::GetLastWriteTimeUtc($lease) -gt $file.LastWriteTimeUtc) {
+        throw 'Creation journal provenance mismatch.'
+    }
+    $hash = Get-FileDigest $file.FullName
+    $report = [IO.File]::ReadAllText($file.FullName) | ConvertFrom-Json
+    $tree = 'TIPC^NexPlc_Core^NexPlc_Core' + [char]0x9879 + [char]0x76ee
+    $owner = @($fields[0],$fields[1],$fields[2],'NexPlcLibraries',$git.branch,$git.head,$policy) -join '|'
+    $core = 'NexPlc_Core\NexPlc_Core.plcproj'
+    $manager = 'NexPlcLibraries.tsproj'
+    if ($report.state -cne 'blocked' -or $report.operation -cne 'File.SaveAll' -or
+        $report.reason -cne 'Save outcome requires inspection: Unrelated System Manager change.' -or
+        $report.psobject.Properties['saved'] -or $report.psobject.Properties['safe'] -or
+        $report.solution -cne $solution -or $report.journal -cne $file.FullName -or
+        $report.gitHead.Trim() -cne $git.head -or $report.gitStatusBefore -cne '' -or
+        $report.policyHash -cne $policy -or $report.session -cne $owner -or
+        $report.tree -cne $tree -or $report.rootId -cne 'NexPlc_Core' -or $report.project -cne $core.Replace('\','/') -or
+        $report.template -cne 'Empty PLC Template' -or $report.previewHash -cnotmatch '^[a-f0-9]{64}$' -or
+        ($report.expectedFiles -join '|') -cne "$manager|$core" -or [guid]$report.projectGuid -eq [guid]::Empty) {
+        throw 'Not the historical Core creation failure.'
+    }
+    $status = @(git -C $Checkout status --porcelain=v1 --untracked-files=all)
+    if ($LASTEXITCODE -ne 0 -or ($status -join '|') -cne ' M NexPlcLibraries.sln| M NexPlcLibraries.tsproj|?? NexPlc_Core/NexPlc_Core.plcproj') {
+        throw 'Unexpected creation worktree.'
+    }
+    $tracked = @(git -C $Checkout -c core.quotepath=false ls-files)
+    if ($LASTEXITCODE -ne 0 -or $tracked.Count -ne @($report.beforeHashes.psobject.Properties).Count -or
+        ($tracked.Count + 1) -ne @($report.afterHashes.psobject.Properties).Count) { throw 'Incomplete creation inventory.' }
+    $snapshot = [ordered]@{}
+    foreach ($path in ($tracked + $core)) {
+        $name = $path.Replace('/','\')
+        $full = Join-Path $Checkout $name
+        Assert-PlainPath $full
+        $current = Get-FileDigest $full
+        $snapshot[$name] = $current
+        if ($report.afterHashes.$name -cnotmatch '^[0-9a-f]{64}$') { throw 'Missing pre-save hash.' }
+        if ($name -ceq $core) { continue }
+        $old = $report.beforeHashes.$name
+        if ($old -cnotmatch '^[0-9a-f]{64}$' -or $old -cne $report.afterHashes.$name -or
+            (($old -cne $current) -ne ($name -cin @('NexPlcLibraries.sln',$manager)))) { throw "Unexpected drift: $name" }
+    }
+    foreach ($name in @($manager,$core)) {
+        $reader = [Xml.XmlReader]::Create((Join-Path $Checkout $name))
+        try { $doc = New-Object Xml.XmlDocument; $doc.XmlResolver = $null; $doc.Load($reader) } finally { $reader.Dispose() }
+        if ($name -ceq $manager) {
+            $entries = $doc.SelectNodes('/TcSmProject/Project/Plc/Project')
+            if ($entries.Count -ne 2 -or $entries[0].GetAttribute('Name') -cne 'NexPlcLibraries' -or
+                $entries[1].GetAttribute('Name') -cne 'NexPlc_Core' -or $entries[1].GetAttribute('PrjFilePath') -cne $core -or
+                [guid]$entries[1].GetAttribute('GUID') -ne [guid]$report.projectGuid -or
+                [guid]$entries[0].GetAttribute('GUID') -eq [guid]$report.projectGuid) { throw 'Manager identity mismatch.' }
+        } else {
+            $ids = $doc.SelectNodes("/*[local-name()='Project']/*[local-name()='PropertyGroup']/*[local-name()='ProjectGuid']")
+            $names = $doc.SelectNodes("/*[local-name()='Project']/*[local-name()='PropertyGroup']/*[local-name()='Name']")
+            if ($ids.Count -ne 1 -or [guid]$ids[0].InnerText -ne [guid]$report.projectGuid -or $names.Count -ne 1 -or
+                $names[0].InnerText -cne 'NexPlc_Core' -or $doc.SelectSingleNode("//*[local-name()='Compile']")) { throw 'Core identity mismatch.' }
+        }
+    }
+    if ((Get-FileDigest $file.FullName) -cne $hash) { throw 'Journal changed during inspection.' }
+    [ordered]@{version=1; disposition='abandoned_core_creation'; solution=$solution; policy=$policy; user=$sid
+        session=$session; pipe=$fields[4]; oldPid=$fields[0]; startTicks=$fields[1]; lease=$lease; leaseHash=(Get-FileDigest $lease)
+        journal=$file.FullName; journalHash=$hash; branch=$git.branch; head=$git.head; projectGuid=$report.projectGuid; currentFiles=$snapshot}
+}
+
 function Get-DevReview {
     Assert-Offline
+    if ($AbandonCreation) { return Get-CreationReview }
     $git = Get-XaeGitIdentity $Checkout
     if ($git.common -ne (Join-Path $Checkout '.git')) { throw 'Only the fixed primary checkout is supported.' }
     Assert-PlainPath $lease
@@ -150,6 +241,12 @@ $root = Join-Path $env:LOCALAPPDATA 'NexPlcXaeMcp'
 $key = (Get-ReviewHash $solution.ToUpperInvariant()).ToUpperInvariant()
 $history = Join-Path $root ('save-audits\' + (Get-ReviewHash $Checkout.ToUpperInvariant()))
 $lease = Join-Path $root ($key + '.lease')
+if ($InspectCreation) {
+    if ($Approval -or $AbandonCreation -or $Reason) { throw 'Inspection is read-only.' }
+    $inspection = Get-CreationReview
+    $inspection.disposition = 'blocked_inspection_only'
+    return [pscustomobject]$inspection
+}
 $mutex = [Threading.Mutex]::new($false,('Global\NexPlcXae_' + $key))
 $held = $false
 try {
